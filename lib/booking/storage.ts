@@ -28,7 +28,7 @@ import {
   validateOfferForBooking,
 } from '@/lib/booking/offerRepository';
 import { checkSlotAvailability, isSlotFullError, SlotFullError } from '@/lib/booking/bayCapacity';
-import { SLOT_GRID_MINUTES } from '@/lib/booking/bayCapacityConfig';
+import { SLOT_GRID_MINUTES, snapLocalToSlotGridMs } from '@/lib/booking/bayCapacityConfig';
 import type { Booking, BookingCompletionType, BookingStatus, BookingType } from '@/lib/booking/types';
 import {
   resolveDefaultBranchIdForShop,
@@ -41,6 +41,7 @@ import {
 import { emitDataChange } from '@/lib/data/dataChanges';
 import { normalizePhoneE164, phoneLookupVariants } from '@/lib/phone';
 import { getSupabase } from '@/lib/supabase/client';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 
 const REMOTE_QUERY_TIMEOUT_MS = 6000;
 
@@ -307,8 +308,8 @@ function mapBookingRow(row: BookingRow): Booking {
     shopType: row.shop_type,
     customerId: row.customer_id ?? undefined,
     customerPhone: row.customer_phone ?? '',
-    customerName: row.customer_name ?? undefined,
-    carType: row.car_type,
+    customerName: row.customer_name ? toTitleCaseLabel(row.customer_name) : undefined,
+    carType: toTitleCaseLabel(row.car_type),
     carColor: row.car_color ?? '',
     carPlate: row.car_plate ?? undefined,
     serviceId: row.service_id ?? undefined,
@@ -387,8 +388,8 @@ function buildBookingInsertRow(
     shop_type: input.shopType,
     customer_id: isUuid(input.customerId) ? input.customerId : null,
     customer_phone: input.customerPhone?.trim() || null,
-    customer_name: input.customerName ?? null,
-    car_type: input.carType,
+    customer_name: input.customerName ? toTitleCaseLabelTrimmed(input.customerName) || null : null,
+    car_type: toTitleCaseLabelTrimmed(input.carType) || input.carType,
     car_color: input.carColor || '',
     car_plate: input.carPlate?.trim() || null,
     service_id: isUuid(input.serviceId) ? input.serviceId : null,
@@ -608,6 +609,8 @@ export async function createBooking(
   const platformFeeEgp = computePlatformFee(chargedEgp, PLATFORM_FEE_RATE);
   const booking: Booking = {
     ...input,
+    customerName: toTitleCaseLabelTrimmed(input.customerName) || undefined,
+    carType: toTitleCaseLabelTrimmed(input.carType) || input.carType,
     offerId: resolvedOfferId,
     branchId: branchId ?? input.branchId,
     bookingType,
@@ -725,7 +728,7 @@ export async function attachOutstandingPenaltyToBooking(bookingId: string): Prom
 }
 
 export async function createWalkInBooking(input: WalkInBookingInput): Promise<Booking> {
-  const carType = input.carType.trim();
+  const carType = toTitleCaseLabelTrimmed(input.carType);
   if (!carType) {
     throw new Error('Car type is required');
   }
@@ -746,17 +749,18 @@ export async function createWalkInBooking(input: WalkInBookingInput): Promise<Bo
       branchId: input.branchId,
       customerId,
       customerPhone: customerPhone ?? '',
-      customerName: input.customerName?.trim() || undefined,
+      customerName: toTitleCaseLabelTrimmed(input.customerName) || undefined,
       carType,
       carColor: '',
-      carPlate: input.carPlate?.trim() || undefined,
-      scheduledAt: input.scheduledAt?.trim() || new Date().toISOString(),
+      scheduledAt: new Date(
+        snapLocalToSlotGridMs(new Date(input.scheduledAt?.trim() || Date.now()).getTime()),
+      ).toISOString(),
       serviceId: input.serviceId,
       serviceName: input.serviceName,
       serviceNameAr: input.serviceNameAr,
       serviceDurationMinutes:
         input.serviceDurationMinutes && input.serviceDurationMinutes > 0
-          ? input.serviceDurationMinutes
+          ? Math.round(input.serviceDurationMinutes)
           : SLOT_GRID_MINUTES,
       servicePriceEgp: input.servicePriceEgp,
       customerNotes: input.customerNotes?.trim() || undefined,

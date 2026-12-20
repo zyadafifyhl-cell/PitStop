@@ -1,22 +1,56 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { BookingDatePicker } from '@/components/ui/BookingDatePicker';
+import { BookingLifecycleActions } from '@/components/owner/BookingLifecycleActions';
 import { OwnerSectionCard } from '@/components/owner/OwnerSectionCard';
 import { WalkInSlotModal, type WalkInSlotPayload } from '@/components/owner/WalkInSlotModal';
+import { BookingDatePicker } from '@/components/ui/BookingDatePicker';
+import { BOXED_OVERLAY } from '@/constants/Theme';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
-import { bayOccupancyTone, isSlotFullError } from '@/lib/booking/bayCapacity';
-import { buildScheduledIso, toDateYmd } from '@/lib/booking/format';
-import { bookingsOccupyingSlot } from '@/lib/booking/slotOccupancy';
-import { createWalkInBooking } from '@/lib/booking/storage';
+import { isSlotFullError } from '@/lib/booking/bayCapacity';
+import {
+  bookingStatusLabel,
+  buildScheduledIso,
+  formatBookingDateTime,
+  resolveBookingServiceLabel,
+  slotStartLocalMs,
+  toDateYmd,
+} from '@/lib/booking/format';
+import {
+  assignActiveBookingsToBays,
+  buildLiveDayBayCells,
+  buildLiveDayBayColumns,
+  countOccupiedLiveBays,
+  type LiveDayBayCell,
+} from '@/lib/booking/liveDayBayGrid';
+import { promptMerchantNoShowOverride } from '@/lib/booking/merchantBookingOverride';
+import { lockedBaysInBlock, listSlotLocksForDay, lockSlot, unlockSlot, type SlotLock } from '@/lib/booking/slotLocks';
 import { buildSlotsForShopDate, type TimeSlotOption } from '@/lib/booking/shopSchedule';
-import { listSlotLocksForDay, lockSlot, unlockSlot, type SlotLock } from '@/lib/booking/slotLocks';
+import {
+  completeBookingService,
+  createWalkInBooking,
+  markBookingNoShow,
+  startBookingService,
+  updateBookingStatus,
+} from '@/lib/booking/storage';
 import type { Booking, Shop, ShopExtras, ShopService } from '@/lib/booking/types';
 import { useDataChanges } from '@/lib/data/dataChanges';
 import { logAndGetSafeErrorMessage } from '@/lib/errors/userError';
-import { userAlert } from '@/lib/ui/userAlert';
+import type { Locale } from '@/lib/i18n/strings';
+import { openPhone } from '@/lib/linking/contact';
+import { toTitleCaseLabel } from '@/lib/text/titleCaseLabel';
+import { userAlert, userConfirm } from '@/lib/ui/userAlert';
+
+const TIME_COL_WIDTH = 62;
+const BAY_COL_WIDTH = 148;
+const ROW_HEIGHT = 112;
+const SLOT_GAP = 8;
+const HEADER_HEIGHT = 48;
+const SLOT_STRIDE = ROW_HEIGHT + SLOT_GAP;
+const NAVY = '#001A45';
+const ROYAL = '#00255C';
 
 type Props = {
   shop: Shop;
@@ -25,16 +59,38 @@ type Props = {
   services: ShopService[];
   branchId?: string;
   onCreated?: (booking: Booking) => void;
+  onRescheduleBooking?: (booking: Booking) => void;
+  onCancelBooking?: (booking: Booking) => void;
 };
 
-export function BayScheduleBoard({ shop, extras, bookings, services, branchId, onCreated }: Props) {
+function carLabel(booking: Booking): string {
+  return toTitleCaseLabel(booking.carType ?? '').trim() || '—';
+}
+
+function customerLabel(booking: Booking): string {
+  const name = toTitleCaseLabel(booking.customerName ?? '').trim();
+  return name || booking.customerPhone?.trim() || '—';
+}
+
+export function BayScheduleBoard({
+  shop,
+  extras,
+  bookings,
+  services,
+  branchId,
+  onCreated,
+  onRescheduleBooking,
+  onCancelBooking,
+}: Props) {
   const theme = useAppTheme();
-  const { t, locale, isRTL } = useI18n();
+  const { t, tp, locale, isRTL } = useI18n();
   const [dateYmd, setDateYmd] = useState(toDateYmd(new Date()));
   const [walkInTime, setWalkInTime] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [locks, setLocks] = useState<SlotLock[]>([]);
   const [lockBusyTime, setLockBusyTime] = useState<string | null>(null);
+  const [selectedBookingId, setSelectedBookingId] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
 
   const loadLocks = useCallback(async () => {
     setLocks(await listSlotLocksForDay(branchId, dateYmd));
@@ -63,6 +119,16 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
     [extras, dateYmd, bookings, branchId, locks],
   );
 
+  const totalBays = slots[0]?.totalBays ?? extras?.totalBays ?? 3;
+  const assignment = useMemo(
+    () => assignActiveBookingsToBays({ bookings, totalBays, branchId }),
+    [bookings, totalBays, branchId],
+  );
+
+  const selectedBooking = selectedBookingId
+    ? bookings.find((booking) => booking.id === selectedBookingId) ?? null
+    : null;
+
   async function onToggleLock(slot: TimeSlotOption) {
     if (!branchId || lockBusyTime) return;
     const slotStartIso = buildScheduledIso(dateYmd, slot.time);
@@ -84,8 +150,9 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
 
   async function onSubmitWalkIn(payload: WalkInSlotPayload) {
     if (!walkInTime || !branchId) return;
-    const scheduledAt = buildScheduledIso(dateYmd, walkInTime);
-    if (!scheduledAt) return;
+    const slotMs = slotStartLocalMs(dateYmd, walkInTime);
+    if (slotMs == null) return;
+    const scheduledAt = new Date(slotMs).toISOString();
     setBusy(true);
     try {
       const booking = await createWalkInBooking({
@@ -93,7 +160,7 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
         shopType: shop.type,
         branchId,
         carType: payload.carType,
-        carPlate: payload.carPlate,
+        customerName: payload.customerName,
         serviceId: payload.serviceId,
         serviceName: payload.serviceName,
         serviceNameAr: payload.serviceNameAr,
@@ -116,6 +183,100 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
     }
   }
 
+  async function refreshAfterAction(booking?: Booking | null) {
+    if (booking) onCreated?.(booking);
+  }
+
+  async function onStartSelected() {
+    if (!selectedBooking) return;
+    setActionBusy(true);
+    try {
+      const updated = await startBookingService(selectedBooking);
+      await refreshAfterAction(updated);
+    } catch (error) {
+      userAlert(t('book_submit_fail_title'), logAndGetSafeErrorMessage(error, t, 'bay.start'));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function onCompleteSelected() {
+    if (!selectedBooking) return;
+    setActionBusy(true);
+    try {
+      const updated = await completeBookingService(selectedBooking, 'manual');
+      await refreshAfterAction(updated);
+    } catch (error) {
+      userAlert(t('book_submit_fail_title'), logAndGetSafeErrorMessage(error, t, 'bay.complete'));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  function onNoShowSelected() {
+    if (!selectedBooking) return;
+    promptMerchantNoShowOverride({
+      title: t('merchant_noshow_override_title'),
+      message: t('merchant_noshow_override_body'),
+      confirmLabel: t('owner_history_noshow_action'),
+      cancelLabel: t('alert_cancel'),
+      onConfirm: async () => {
+        setActionBusy(true);
+        try {
+          const updated = await markBookingNoShow(selectedBooking.id, selectedBooking);
+          await refreshAfterAction(updated);
+        } catch (error) {
+          userAlert(t('book_submit_fail_title'), logAndGetSafeErrorMessage(error, t, 'bay.noShow'));
+        } finally {
+          setActionBusy(false);
+        }
+      },
+    });
+  }
+
+  function onCancelSelected() {
+    if (!selectedBooking) return;
+    if (onCancelBooking) {
+      setSelectedBookingId(null);
+      onCancelBooking(selectedBooking);
+      return;
+    }
+    void userConfirm(t('owner_cancel_booking_title'), t('owner_cancel_booking_body'), {
+      confirmLabel: t('owner_cancel_booking_confirm'),
+      cancelLabel: t('owner_cancel_booking_keep'),
+    }).then(async (ok) => {
+      if (!ok || !selectedBooking) return;
+      setActionBusy(true);
+      try {
+        const updated = await updateBookingStatus(selectedBooking.id, 'cancelled', selectedBooking);
+        setSelectedBookingId(null);
+        await refreshAfterAction(updated);
+      } catch (error) {
+        userAlert(t('book_submit_fail_title'), logAndGetSafeErrorMessage(error, t, 'bay.cancel'));
+      } finally {
+        setActionBusy(false);
+      }
+    });
+  }
+
+  function onRescheduleSelected() {
+    if (!selectedBooking || !onRescheduleBooking) return;
+    const booking = selectedBooking;
+    setSelectedBookingId(null);
+    onRescheduleBooking(booking);
+  }
+
+  async function onCallSelected() {
+    if (!selectedBooking?.customerPhone) return;
+    try {
+      await openPhone(selectedBooking.customerPhone);
+    } catch (error) {
+      userAlert(t('book_submit_fail_title'), logAndGetSafeErrorMessage(error, t, 'bay.call'));
+    }
+  }
+
+  const nowMs = Date.now();
+
   return (
     <OwnerSectionCard theme={theme} title={t('bay_schedule_title')} subtitle={t('bay_schedule_lead')} icon="calendar">
       <BookingDatePicker
@@ -133,131 +294,202 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
       {slots.length === 0 ? (
         <Text style={[styles.empty, { color: theme.textMuted }]}>{t('bay_schedule_empty')}</Text>
       ) : (
-        <ScrollView style={styles.listScroll} nestedScrollEnabled showsVerticalScrollIndicator>
-          <View style={styles.list}>
-            {slots.map((slot) => {
-              const locked = !!slot.lock;
-              const occupying = bookingsOccupyingSlot({
-                bookings,
-                dateYmd,
-                timeHm: slot.time,
-                branchId,
-              });
-              const tone = bayOccupancyTone(slot.occupiedBays, slot.totalBays);
-              const toneColor = locked
-                ? theme.warning
-                : tone === 'red'
-                  ? theme.danger
-                  : tone === 'orange'
-                    ? theme.warning
-                    : theme.success;
-              const toneBg = locked
-                ? theme.warningSoft
-                : tone === 'red'
-                  ? theme.dangerSoft
-                  : tone === 'orange'
-                    ? theme.warningSoft
-                    : theme.successSoft;
-              const canWalkIn = !slot.isPast && slot.remainingBays > 0 && !!branchId;
-              const canToggleLock = !!branchId && (!slot.isPast || locked);
-              const lockBusy = lockBusyTime === slot.time;
-              return (
-                <View
-                  key={slot.time}
-                  style={[
-                    styles.slotCard,
-                    locked
-                      ? { borderColor: theme.warning, backgroundColor: theme.warningSoft }
-                      : { borderColor: theme.border, backgroundColor: theme.bgElevated },
-                  ]}>
-                <View style={[styles.row, isRTL && styles.rowRtl]}>
-                  <Text style={[styles.time, { color: slot.isPast ? theme.textMuted : theme.text }]}>{slot.time}</Text>
-                  <View style={[styles.pill, { backgroundColor: toneBg, borderColor: toneColor }]}>
-                    {locked ? (
-                      <FontAwesome name="lock" size={10} color={toneColor} />
-                    ) : (
-                      <View style={[styles.dot, { backgroundColor: toneColor }]} />
-                    )}
-                    <Text style={[styles.pillText, { color: toneColor }]} numberOfLines={1}>
-                      {locked
-                        ? `${t('bay_locked_by_shop')} · ${slot.occupiedBays}/${slot.totalBays}`
-                        : t('bay_occupancy')
-                            .replace('{occupied}', String(slot.occupiedBays))
-                            .replace('{total}', String(slot.totalBays))}
-                    </Text>
-                  </View>
-                  {slot.status === 'booked' ? (
-                    <Text style={[styles.fullBadge, { color: theme.danger }]} numberOfLines={1}>
-                      {t('slot_fully_booked')}
-                    </Text>
-                  ) : canWalkIn ? (
-                    <Pressable
-                      onPress={() => setWalkInTime(slot.time)}
-                      style={[styles.walkInBtn, { backgroundColor: theme.accent }]}>
-                      <Text style={[styles.walkInText, { color: theme.onAccent }]}>{t('bay_walk_in')}</Text>
-                    </Pressable>
-                  ) : (
-                    <View style={styles.walkInSpacer} />
-                  )}
-                  {canToggleLock ? (
-                    <Pressable
-                      onPress={() => void onToggleLock(slot)}
-                      disabled={lockBusy}
-                      accessibilityRole="button"
-                      accessibilityLabel={locked ? t('bay_unlock') : t('bay_lock')}
+        <ScrollView style={styles.boardScroll} nestedScrollEnabled showsVerticalScrollIndicator>
+          <View style={[styles.boardRow, isRTL && styles.rowRtl]}>
+            <View
+              style={[
+                styles.timeCol,
+                { backgroundColor: theme.card, borderColor: theme.border },
+                isRTL ? styles.timeColRtl : styles.timeColLtr,
+              ]}>
+              <View style={[styles.timeHeader, { height: HEADER_HEIGHT }]}>
+                <Text style={[styles.timeHeaderText, { color: theme.textMuted }]}>{t('bay_time_header')}</Text>
+              </View>
+              <View style={styles.slotStack}>
+              {slots.map((slot) => {
+                const slotMs = slotStartLocalMs(dateYmd, slot.time) ?? 0;
+                const lockedCount = lockedBaysInBlock(locks, slotMs, slot.totalBays);
+                const cells = buildLiveDayBayCells({
+                  bookings,
+                  dateYmd,
+                  timeHm: slot.time,
+                  totalBays: slot.totalBays,
+                  lockedBays: lockedCount,
+                  branchId,
+                  assignment,
+                });
+                const occupied = countOccupiedLiveBays(cells) + cells.filter((cell) => cell.kind === 'locked').length;
+                const isCurrent = nowMs >= slotMs && nowMs < slotMs + 30 * 60_000;
+                const locked = !!slot.lock;
+                const canToggleLock = !!branchId && (!slot.isPast || locked);
+                const lockBusy = lockBusyTime === slot.time;
+                return (
+                  <View key={slot.time} style={[styles.timeCell, { height: ROW_HEIGHT }]}>
+                    <Text
                       style={[
-                        styles.lockBtn,
-                        locked
-                          ? { borderColor: theme.warning, backgroundColor: theme.bgElevated }
-                          : { borderColor: theme.border, backgroundColor: theme.bgElevated },
-                        lockBusy && { opacity: 0.5 },
+                        styles.timeText,
+                        { color: isCurrent ? ROYAL : slot.isPast ? theme.textDim : theme.text },
                       ]}>
-                      <FontAwesome
-                        name={locked ? 'unlock' : 'lock'}
-                        size={11}
-                        color={locked ? theme.warning : theme.textMuted}
-                      />
-                      <Text style={[styles.lockText, { color: locked ? theme.warning : theme.text }]}>
-                        {locked ? t('bay_unlock') : t('bay_lock')}
-                      </Text>
-                    </Pressable>
-                  ) : (
-                    <View style={styles.lockSpacer} />
-                  )}
-                </View>
-                {occupying.length > 0 ? (
-                  <View style={[styles.slotCars, isRTL && styles.rowRtl]} accessibilityLabel={t('bay_slot_cars')}>
-                    {occupying.map((booking) => {
-                      const walkIn = booking.bookingType === 'walk_in';
-                      const plate = booking.carPlate?.trim();
-                      const label = plate || booking.customerName || booking.carType;
-                      return (
-                        <View
-                          key={booking.id}
-                          style={[
-                            styles.slotCarChip,
-                            walkIn
-                              ? { backgroundColor: theme.accentSoft, borderColor: theme.accent }
-                              : { backgroundColor: theme.bg, borderColor: theme.border },
-                          ]}>
-                          <Text style={[styles.slotCarText, { color: theme.text }]} numberOfLines={1}>
-                            {label}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.slotCarSource,
-                              { color: walkIn ? theme.accent : theme.textMuted },
-                            ]}>
-                            {walkIn ? t('booking_source_walk_in') : t('booking_source_app')}
-                          </Text>
-                        </View>
-                      );
-                    })}
+                      {slot.time}
+                    </Text>
+                    <Text style={[styles.timeCount, { color: theme.textMuted }]}>
+                      {occupied}/{slot.totalBays}
+                    </Text>
+                    {canToggleLock ? (
+                      <Pressable
+                        onPress={() => void onToggleLock(slot)}
+                        disabled={lockBusy}
+                        accessibilityRole="button"
+                        accessibilityLabel={locked ? t('bay_unlock') : t('bay_lock')}
+                        style={[styles.lockIconBtn, lockBusy && { opacity: 0.45 }]}>
+                        <FontAwesome name={locked ? 'unlock' : 'lock'} size={10} color={locked ? ROYAL : theme.textDim} />
+                      </Pressable>
+                    ) : null}
                   </View>
-                ) : null}
+                );
+              })}
+              </View>
+            </View>
+
+            <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.bayScroll}>
+              <View>
+                <View style={[styles.bayHeaderRow, isRTL && styles.rowRtl, { height: HEADER_HEIGHT }]}>
+                  {Array.from({ length: totalBays }, (_, index) => {
+                    const occupiedSlots = slots.reduce((count, slot) => {
+                      const slotMs = slotStartLocalMs(dateYmd, slot.time) ?? 0;
+                      const cells = buildLiveDayBayCells({
+                        bookings,
+                        dateYmd,
+                        timeHm: slot.time,
+                        totalBays: slot.totalBays,
+                        lockedBays: lockedBaysInBlock(locks, slotMs, slot.totalBays),
+                        branchId,
+                        assignment,
+                      });
+                      const cell = cells[index];
+                      return count + (cell?.kind === 'booking' && cell.booking.status !== 'done' ? 1 : 0);
+                    }, 0);
+                    return (
+                      <View key={`bay-h-${index}`} style={[styles.bayHeader, { width: BAY_COL_WIDTH }]}>
+                        <Text style={[styles.bayHeaderTitle, { color: theme.text }]}>
+                          {tp('bay_column', { n: String(index + 1) })}
+                        </Text>
+                        <Text style={[styles.bayHeaderCount, { color: theme.textMuted }]}>
+                          {occupiedSlots}/{slots.length}
+                        </Text>
+                      </View>
+                    );
+                  })}
                 </View>
-              );
-            })}
+
+                <View style={[styles.bayColumns, isRTL && styles.rowRtl]}>
+                  {buildLiveDayBayColumns({
+                    bookings,
+                    slots,
+                    dateYmd,
+                    totalBays,
+                    branchId,
+                    assignment,
+                    lockedBaysAt: (slotIndex) => {
+                      const slot = slots[slotIndex];
+                      const slotMs = slotStartLocalMs(dateYmd, slot.time) ?? 0;
+                      return lockedBaysInBlock(locks, slotMs, slot.totalBays);
+                    },
+                  }).map((placements, bayIndex) => (
+                    <View
+                      key={`bay-col-${bayIndex}`}
+                      style={[
+                        styles.bayColumn,
+                        {
+                          width: BAY_COL_WIDTH,
+                          height: slots.length * ROW_HEIGHT + Math.max(0, slots.length - 1) * SLOT_GAP,
+                        },
+                      ]}
+                      accessibilityLabel={t('bay_slot_cars')}>
+                      {placements.map((placement) => {
+                        if (placement.kind === 'booking') {
+                          return (
+                            <View
+                              key={placement.booking.id}
+                              style={[
+                                styles.spanWrap,
+                                {
+                                  top: placement.startIndex * SLOT_STRIDE,
+                                  height:
+                                    placement.span * ROW_HEIGHT + Math.max(0, placement.span - 1) * SLOT_GAP,
+                                },
+                              ]}>
+                              <BayCell
+                                cell={{ kind: 'booking', booking: placement.booking }}
+                                isRTL={isRTL}
+                                canWalkIn={false}
+                                locale={locale}
+                                walkInLabel={t('booking_source_walk_in')}
+                                appLabel={t('booking_source_app')}
+                                emptyLabel={t('bay_empty_slot')}
+                                lockedLabel={t('bay_locked_slot')}
+                                muted={theme.textMuted}
+                                dim={theme.textDim}
+                                text={theme.text}
+                                card={theme.card}
+                                bg={theme.bg}
+                                hover={theme.cardHover}
+                                fill
+                                onPressBooking={(booking) => setSelectedBookingId(booking.id)}
+                                onPressEmpty={() => undefined}
+                              />
+                            </View>
+                          );
+                        }
+                        const slot = slots[placement.slotIndex];
+                        const slotMs = slotStartLocalMs(dateYmd, slot.time) ?? 0;
+                        const cells = buildLiveDayBayCells({
+                          bookings,
+                          dateYmd,
+                          timeHm: slot.time,
+                          totalBays: slot.totalBays,
+                          lockedBays: lockedBaysInBlock(locks, slotMs, slot.totalBays),
+                          branchId,
+                          assignment,
+                        });
+                        const remaining =
+                          slot.totalBays -
+                          countOccupiedLiveBays(cells) -
+                          cells.filter((cell) => cell.kind === 'locked').length;
+                        const canWalkIn = !slot.isPast && remaining > 0 && !!branchId;
+                        return (
+                          <View
+                            key={`${placement.kind}-${placement.slotIndex}`}
+                            style={[styles.spanWrap, { top: placement.slotIndex * SLOT_STRIDE, height: ROW_HEIGHT }]}>
+                            <BayCell
+                              cell={placement.kind === 'locked' ? { kind: 'locked' } : { kind: 'empty' }}
+                              isRTL={isRTL}
+                              canWalkIn={canWalkIn}
+                              locale={locale}
+                              walkInLabel={t('booking_source_walk_in')}
+                              appLabel={t('booking_source_app')}
+                              emptyLabel={t('bay_empty_slot')}
+                              lockedLabel={t('bay_locked_slot')}
+                              muted={theme.textMuted}
+                              dim={theme.textDim}
+                              text={theme.text}
+                              card={theme.card}
+                              bg={theme.bg}
+                              hover={theme.cardHover}
+                              fill
+                              onPressBooking={(booking) => setSelectedBookingId(booking.id)}
+                              onPressEmpty={() => {
+                                if (canWalkIn) setWalkInTime(slot.time);
+                              }}
+                            />
+                          </View>
+                        );
+                      })}
+                    </View>
+                  ))}
+                </View>
+              </View>
+            </ScrollView>
           </View>
         </ScrollView>
       )}
@@ -271,71 +503,278 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
         onClose={() => setWalkInTime(null)}
         onSubmit={onSubmitWalkIn}
       />
+
+      <Modal
+        visible={!!selectedBooking}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectedBookingId(null)}>
+        <View style={BOXED_OVERLAY.backdrop}>
+          <View style={[BOXED_OVERLAY.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            {selectedBooking ? (
+              <>
+                <Text style={[styles.modalTitle, { color: theme.text }]}>{t('bay_booking_details')}</Text>
+                <Text style={[styles.modalCar, { color: theme.text }]}>{carLabel(selectedBooking)}</Text>
+                <Text style={[styles.modalMeta, { color: theme.text }]}>{customerLabel(selectedBooking)}</Text>
+                <Text style={[styles.modalMeta, { color: theme.textMuted }]}>
+                  {resolveBookingServiceLabel(selectedBooking, locale)}
+                </Text>
+                <Text style={[styles.modalMeta, { color: theme.textMuted }]}>
+                  {formatBookingDateTime(selectedBooking.scheduledAt, locale)}
+                </Text>
+                <Text style={[styles.modalMeta, { color: theme.textMuted }]}>
+                  {selectedBooking.bookingType === 'walk_in' ? t('booking_source_walk_in') : t('booking_source_app')}
+                  {' · '}
+                  {bookingStatusLabel(selectedBooking.status, locale)}
+                </Text>
+                {selectedBooking.customerPhone ? (
+                  <Text style={[styles.modalMeta, { color: theme.textMuted }]}>
+                    {t('book_phone_label')}: {selectedBooking.customerPhone}
+                  </Text>
+                ) : null}
+
+                <BookingLifecycleActions
+                  booking={selectedBooking}
+                  showActions
+                  busy={actionBusy}
+                  onMarkArrived={() => void onStartSelected()}
+                  onComplete={() => void onCompleteSelected()}
+                  onNoShow={onNoShowSelected}
+                />
+
+                <View style={[styles.modalActions, isRTL && styles.rowRtl]}>
+                  {selectedBooking.customerPhone ? (
+                    <Pressable
+                      onPress={() => void onCallSelected()}
+                      style={[styles.modalBtn, { borderColor: ROYAL, backgroundColor: theme.card }]}>
+                      <Text style={[styles.modalBtnText, { color: ROYAL }]}>{t('owner_action_call')}</Text>
+                    </Pressable>
+                  ) : null}
+                  {onRescheduleBooking &&
+                  (selectedBooking.status === 'confirmed' ||
+                    selectedBooking.status === 'pending' ||
+                    selectedBooking.status === 'in_progress') ? (
+                    <Pressable
+                      onPress={onRescheduleSelected}
+                      style={[styles.modalBtn, { borderColor: ROYAL, backgroundColor: theme.card }]}>
+                      <Text style={[styles.modalBtnText, { color: ROYAL }]}>{t('owner_action_reschedule')}</Text>
+                    </Pressable>
+                  ) : null}
+                  {selectedBooking.status === 'confirmed' ||
+                  selectedBooking.status === 'pending' ||
+                  selectedBooking.status === 'in_progress' ? (
+                    <Pressable
+                      onPress={onCancelSelected}
+                      style={[styles.modalBtn, { borderColor: theme.danger, backgroundColor: theme.card }]}>
+                      <Text style={[styles.modalBtnText, { color: theme.danger }]}>{t('owner_action_cancel_booking')}</Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    onPress={() => setSelectedBookingId(null)}
+                    style={[styles.modalBtn, { backgroundColor: ROYAL, borderColor: ROYAL }]}>
+                    <Text style={[styles.modalBtnText, { color: theme.onAccent }]}>{t('bay_booking_close')}</Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </OwnerSectionCard>
+  );
+}
+
+function BayCell({
+  cell,
+  isRTL,
+  canWalkIn,
+  locale,
+  walkInLabel,
+  appLabel,
+  emptyLabel,
+  lockedLabel,
+  muted,
+  dim,
+  text,
+  card,
+  bg,
+  hover,
+  fill,
+  onPressBooking,
+  onPressEmpty,
+}: {
+  cell: LiveDayBayCell;
+  isRTL: boolean;
+  canWalkIn: boolean;
+  locale: Locale;
+  walkInLabel: string;
+  appLabel: string;
+  emptyLabel: string;
+  lockedLabel: string;
+  muted: string;
+  dim: string;
+  text: string;
+  card: string;
+  bg: string;
+  hover: string;
+  fill?: boolean;
+  onPressBooking: (booking: Booking) => void;
+  onPressEmpty: () => void;
+}) {
+  const sizeStyle = fill ? styles.bayCellFill : { width: BAY_COL_WIDTH };
+  if (cell.kind === 'booking') {
+    const booking = cell.booking;
+    const inProgress = booking.status === 'in_progress';
+    const done = booking.status === 'done';
+    const walkIn = booking.bookingType === 'walk_in';
+    const titleColor = inProgress ? '#FFFFFF' : done ? muted : text;
+    const subColor = inProgress ? 'rgba(255,255,255,0.78)' : done ? dim : muted;
+    return (
+      <Pressable
+        onPress={() => onPressBooking(booking)}
+        accessibilityRole="button"
+        style={[
+          styles.bayCell,
+          sizeStyle,
+          inProgress
+            ? { backgroundColor: NAVY }
+            : done
+              ? { backgroundColor: hover, opacity: 0.72 }
+              : {
+                  backgroundColor: card,
+                  borderColor: ROYAL,
+                  borderWidth: 1,
+                  ...(isRTL ? { borderRightWidth: 3 } : { borderLeftWidth: 3 }),
+                },
+        ]}>
+        <View style={[styles.cardTitleRow, isRTL && styles.rowRtl]}>
+          {!inProgress && !done ? <View style={styles.statusDot} /> : null}
+          <Text style={[styles.cardTitle, { color: titleColor }]} numberOfLines={1}>
+            {carLabel(booking)}
+          </Text>
+        </View>
+        <Text style={[styles.cardCustomer, { color: subColor }]} numberOfLines={1}>
+          {customerLabel(booking)}
+        </Text>
+        <Text style={[styles.cardService, { color: subColor }]} numberOfLines={1}>
+          {resolveBookingServiceLabel(booking, locale)}
+        </Text>
+        <View
+          style={[
+            styles.sourcePill,
+            inProgress
+              ? { backgroundColor: 'rgba(255,255,255,0.14)' }
+              : { backgroundColor: done ? 'transparent' : 'rgba(0, 37, 92, 0.08)' },
+          ]}>
+          <Text style={[styles.sourcePillText, { color: inProgress ? '#FFFFFF' : done ? dim : ROYAL }]}>
+            {walkIn ? walkInLabel : appLabel}
+          </Text>
+        </View>
+      </Pressable>
+    );
+  }
+
+  if (cell.kind === 'locked') {
+    return (
+      <View style={[styles.bayCell, styles.lockedCell, sizeStyle, { backgroundColor: bg }]}>
+        <FontAwesome name="lock" size={12} color={ROYAL} />
+        <Text style={[styles.lockedText, { color: muted }]}>{lockedLabel}</Text>
+      </View>
+    );
+  }
+
+  return (
+    <Pressable
+      onPress={onPressEmpty}
+      disabled={!canWalkIn}
+      accessibilityRole="button"
+      accessibilityLabel={emptyLabel}
+      style={[
+        styles.bayCell,
+        styles.emptyCell,
+        sizeStyle,
+        { backgroundColor: bg, opacity: canWalkIn ? 1 : 0.55 },
+      ]}>
+      <Text style={[styles.plusIcon, { color: dim }]}>+</Text>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   empty: { marginTop: 8, fontSize: 13, fontWeight: '600' },
-  listScroll: { maxHeight: 360, marginTop: 8 },
-  list: { gap: 6 },
-  slotCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    gap: 6,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  boardScroll: { maxHeight: 520, marginTop: 12 },
+  boardRow: { flexDirection: 'row', alignItems: 'flex-start' },
   rowRtl: { flexDirection: 'row-reverse' },
-  slotCars: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  slotCarChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+  timeCol: {
+    width: TIME_COL_WIDTH,
+    zIndex: 2,
+  },
+  timeColLtr: { borderRightWidth: 1, paddingRight: 6, marginRight: 8 },
+  timeColRtl: { borderLeftWidth: 1, paddingLeft: 6, marginLeft: 8 },
+  slotStack: { gap: SLOT_GAP },
+  timeHeader: { justifyContent: 'center', paddingHorizontal: 4 },
+  timeHeaderText: { fontSize: 11, fontWeight: '700' },
+  timeCell: {
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    gap: 2,
+  },
+  timeText: { fontSize: 13, fontWeight: '800' },
+  timeCount: { fontSize: 10, fontWeight: '700' },
+  lockIconBtn: { alignSelf: 'flex-start', paddingVertical: 2 },
+  bayScroll: { flex: 1 },
+  bayHeaderRow: { flexDirection: 'row', alignItems: 'flex-end', paddingBottom: 8, gap: 8 },
+  bayHeader: { paddingHorizontal: 4 },
+  bayHeaderTitle: { fontSize: 13, fontWeight: '800' },
+  bayHeaderCount: { fontSize: 11, fontWeight: '700', marginTop: 2 },
+  bayRow: { flexDirection: 'row', alignItems: 'stretch', gap: 8 },
+  bayColumns: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  bayColumn: { position: 'relative' },
+  spanWrap: { position: 'absolute', left: 0, right: 0 },
+  bayCellFill: { width: '100%', height: '100%' },
+  bayCell: {
+    height: ROW_HEIGHT,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    justifyContent: 'center',
+    gap: 3,
+  },
+  emptyCell: {
     borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    maxWidth: '100%',
-  },
-  slotCarText: { fontSize: 11, fontWeight: '800', maxWidth: 120 },
-  slotCarSource: { fontSize: 10, fontWeight: '800' },
-  time: { width: 44, fontSize: 13, fontWeight: '800' },
-  pill: {
-    flex: 1,
-    flexDirection: 'row',
+    borderStyle: 'dashed',
+    borderColor: 'rgba(0, 37, 92, 0.18)',
     alignItems: 'center',
-    gap: 5,
+  },
+  plusIcon: { fontSize: 22, fontWeight: '400', lineHeight: 24 },
+  lockedCell: {
     borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    minWidth: 0,
-  },
-  dot: { width: 6, height: 6, borderRadius: 3 },
-  pillText: { flex: 1, fontSize: 11, fontWeight: '800' },
-  fullBadge: { fontSize: 11, fontWeight: '800', maxWidth: 88 },
-  walkInBtn: {
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  walkInSpacer: { width: 64 },
-  walkInText: { fontSize: 11, fontWeight: '800' },
-  lockBtn: {
-    flexDirection: 'row',
+    borderColor: 'rgba(0, 37, 92, 0.16)',
     alignItems: 'center',
     gap: 4,
-    borderWidth: 1,
+  },
+  lockedText: { fontSize: 10, fontWeight: '700' },
+  cardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  statusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: ROYAL },
+  cardTitle: { flex: 1, fontSize: 15, fontWeight: '800' },
+  cardCustomer: { fontSize: 12, fontWeight: '700' },
+  cardService: { fontSize: 11, fontWeight: '600' },
+  sourcePill: {
+    alignSelf: 'flex-start',
     borderRadius: 999,
     paddingHorizontal: 7,
-    paddingVertical: 3,
+    paddingVertical: 2,
   },
-  lockText: { fontSize: 11, fontWeight: '800' },
-  lockSpacer: { width: 62 },
+  sourcePillText: { fontSize: 10, fontWeight: '800' },
+  modalTitle: { fontSize: 16, fontWeight: '800', marginBottom: 8 },
+  modalCar: { fontSize: 18, fontWeight: '800' },
+  modalMeta: { fontSize: 13, fontWeight: '600', marginTop: 4 },
+  modalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 16 },
+  modalBtn: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  modalBtnText: { fontSize: 13, fontWeight: '800' },
 });

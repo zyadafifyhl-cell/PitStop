@@ -3,8 +3,8 @@ import { router, useFocusEffect, type Href } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { CompactProfileCard } from '@/components/account/CompactProfileCard';
 import { PrivacySettingsModal } from '@/components/settings/PrivacySettingsModal';
-import { VehicleManagementCard } from '@/components/settings/VehicleManagementCard';
 import { SettingsRow } from '@/components/ui/SettingsRow';
 import { BOXED_OVERLAY } from '@/constants/Theme';
 import { SUPPORT } from '@/constants/support';
@@ -23,13 +23,11 @@ import { showCustomConfirm } from '@/lib/ui/CustomConfirmProvider';
 
 export default function SettingsScreen() {
   const { t, tp, locale, setLocale, isRTL } = useI18n();
-  const isArabic = locale === 'ar';
   const theme = useAppTheme();
   const { preference, setPreference } = useThemePreference();
   const { customer, isGuest, resetPassword, verifyPassword, updateProfile, deleteAccount } = useCustomerAuth();
   const { signOut, busy: signingOut } = useAppSignOut();
   const [privacyVisible, setPrivacyVisible] = React.useState(false);
-  const [languageOpen, setLanguageOpen] = React.useState(false);
   const [termsVisible, setTermsVisible] = React.useState(false);
   const [penaltyOwed, setPenaltyOwed] = useState(0);
 
@@ -54,6 +52,7 @@ export default function SettingsScreen() {
   );
 
   const themeLabel = preference === 'dark' ? t('settings_theme_dark') : t('settings_theme_light');
+  const languageLabel = locale === 'ar' ? t('settings_language_arabic') : t('settings_language_english');
 
   async function safeOpen(fn: () => Promise<void>) {
     try {
@@ -77,196 +76,134 @@ export default function SettingsScreen() {
     });
   }
 
+  const profileSubtitle = customer
+    ? [customer.phone.replace('+20', '0'), customer.email].filter(Boolean).join(' · ')
+    : '';
+
   return (
     <ScrollView style={[styles.screen, { backgroundColor: theme.bg }]} contentContainerStyle={styles.content}>
       {customer && !isGuest ? (
-        <View style={[styles.profile, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          <Text style={[styles.profileName, { color: theme.text }]}>{customer.name}</Text>
-          <Text style={[styles.profileMeta, { color: theme.textMuted }]}>{customer.email}</Text>
-          <Text style={[styles.profileMeta, { color: theme.textMuted }]}>{customer.phone.replace('+20', '0')}</Text>
-          {penaltyOwed > 0 ? (
-            <Text style={[styles.penaltyOwed, { color: theme.danger }, isRTL && styles.penaltyOwedRtl]}>
-              {tp('settings_penalty_balance', { amount: formatEgp(penaltyOwed, locale) })}
-            </Text>
-          ) : null}
-
-          <View style={[styles.loyaltyInlineRow, isRTL && styles.loyaltyInlineRowRtl]}>
-            <View style={[styles.loyaltyInlineLeft, isRTL && styles.loyaltyInlineLeftRtl]}>
-              <FontAwesome name="star" size={12} color={theme.textDim} />
-              <Text style={[styles.loyaltyInlineLabel, { color: theme.textMuted }]}>
-                {t('settings_profile_points_inline')}
-              </Text>
-            </View>
-
-            <Pressable
-              onPress={() => router.push('/points-marketplace' as Href)}
-              style={({ pressed }) => [
-                styles.marketplacePill,
-                {
-                  borderColor: theme.border,
-                  backgroundColor: theme.bgElevated,
-                  opacity: pressed ? 0.85 : 1,
-                },
-                isRTL && styles.marketplacePillRtl,
-              ]}>
-              <Text style={[styles.marketplacePillText, { color: theme.warm }]}>
-                {t('loyalty_marketplace_link')}
-              </Text>
-              <FontAwesome
-                name={isRTL ? 'chevron-left' : 'chevron-right'}
-                size={10}
-                color={theme.warm}
-              />
-            </Pressable>
-          </View>
-        </View>
+        <CompactProfileCard
+          name={customer.name}
+          subtitle={profileSubtitle}
+          editLabel={t('settings_edit_profile')}
+          onEdit={() => setPrivacyVisible(true)}
+          extra={
+            <>
+              {penaltyOwed > 0 ? (
+                <Text style={[styles.penaltyOwed, { color: theme.danger }, isRTL && styles.textRtl]}>
+                  {tp('settings_penalty_balance', { amount: formatEgp(penaltyOwed, locale) })}
+                </Text>
+              ) : null}
+              <Pressable
+                onPress={() => router.push('/points-marketplace' as Href)}
+                style={({ pressed }) => [styles.loyaltyRow, isRTL && styles.rowRtl, { opacity: pressed ? 0.85 : 1 }]}>
+                <FontAwesome name="star" size={11} color={theme.textDim} />
+                <Text style={[styles.loyaltyLabel, { color: theme.textMuted }]}>{t('settings_profile_points_inline')}</Text>
+                <Text style={[styles.loyaltyLink, { color: theme.accent }]}>{t('loyalty_marketplace_link')}</Text>
+              </Pressable>
+            </>
+          }
+        />
       ) : null}
 
       {!isGuest ? (
-        <>
-          <Text style={[styles.section, { color: theme.text }]}>{t('settings_account_section')}</Text>
-          <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+            {t('settings_account_section')}
+          </Text>
+          <SettingsRow
+            icon="key"
+            label={t('privacy_settings_title')}
+            hint={t('privacy_settings_lead')}
+            accent={theme.accent}
+            onPress={() => setPrivacyVisible(true)}
+          />
+          {customer ? (
             <SettingsRow
-              icon="key"
-              label={t('privacy_settings_title')}
-              hint={t('privacy_settings_lead')}
+              icon="car"
+              label={t('settings_vehicle_management')}
+              hint={t('settings_vehicles_manage_hint')}
               accent={theme.accent}
-              onPress={() => setPrivacyVisible(true)}
+              onPress={() => router.push('/settings/vehicles' as Href)}
             />
-            {customer ? <VehicleManagementCard customerId={customer.id} /> : null}
-          </View>
-        </>
+          ) : null}
+        </View>
       ) : null}
 
-      <Text style={[styles.section, { color: theme.text }]}>{t('settings_preferences_section')}</Text>
       <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+          {t('settings_preferences_section')}
+        </Text>
         <SettingsRow
           icon="file-text-o"
           label={t('settings_terms')}
           accent={theme.accent}
           onPress={() => setTermsVisible(true)}
         />
-        <Pressable
-          onPress={() => setLanguageOpen((v) => !v)}
-          style={[styles.prefRow, styles.prefRowBorder, { borderBottomColor: theme.border }]}>
-          <View style={styles.prefTextWrap}>
-            <Text style={[styles.toggleTitle, { color: theme.text }, isArabic && styles.toggleTextRtl]}>{t('lang_heading')}</Text>
-            <Text style={[styles.toggleHint, { color: theme.textMuted }, isArabic && styles.toggleTextRtl]}>
-              {locale === 'ar' ? t('settings_language_arabic') : t('settings_language_english')}
-            </Text>
-          </View>
-          <View style={styles.prefSideSlot}>
-            <FontAwesome name={languageOpen ? 'chevron-up' : 'chevron-down'} size={12} color={theme.textDim} />
-          </View>
-        </Pressable>
-        {languageOpen ? (
-          <View style={[styles.languageDropdown, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
-            <Pressable
-              onPress={() => {
-                setLocale('en');
-                setLanguageOpen(false);
-              }}
-              style={[styles.languageOption, locale === 'en' && { backgroundColor: theme.accentSoft }, isRTL && styles.languageOptionRtl]}>
-              <Text style={[styles.languageOptionText, { color: theme.text }]}>English</Text>
-              {locale === 'en' ? <FontAwesome name="check" size={12} color={theme.accent} /> : null}
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setLocale('ar');
-                setLanguageOpen(false);
-              }}
-              style={[styles.languageOption, locale === 'ar' && { backgroundColor: theme.accentSoft }, isRTL && styles.languageOptionRtl]}>
-              <Text style={[styles.languageOptionText, { color: theme.text }]}>العربية</Text>
-              {locale === 'ar' ? <FontAwesome name="check" size={12} color={theme.accent} /> : null}
-            </Pressable>
-          </View>
-        ) : null}
-        <View style={styles.prefRow}>
-          <View style={styles.prefTextWrap}>
-            <Text style={[styles.toggleTitle, { color: theme.text }, isArabic && styles.toggleTextRtl]}>
-              {t('settings_preferences_section')}
-            </Text>
-            <Text style={[styles.toggleHint, { color: theme.textMuted }, isArabic && styles.toggleTextRtl]}>
-              {themeLabel}
-            </Text>
-          </View>
-        </View>
-        <View style={styles.themeOptions}>
-          {(['light', 'dark'] as const).map((option) => (
-            <Pressable
-              key={option}
-              onPress={() => setPreference(option)}
-              style={[
-                styles.themeOption,
-                {
-                  borderColor: preference === option ? theme.accent : theme.border,
-                  backgroundColor: preference === option ? theme.accent : theme.bgElevated,
-                },
-              ]}>
-              <Text style={[styles.themeOptionText, { color: preference === option ? theme.onAccent : theme.text }]}>
-                {option === 'light' ? t('settings_theme_light') : t('settings_theme_dark')}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-        <Text style={[styles.toggleNote, { color: theme.textDim }, isRTL && styles.toggleTextRtl]}>
-          {t('settings_selected')}: {themeLabel}
-        </Text>
+        <SettingsRow
+          icon="language"
+          label={t('lang_heading')}
+          hint={languageLabel}
+          accent={theme.accent}
+          onPress={() => {
+            void setLocale(locale === 'ar' ? 'en' : 'ar');
+          }}
+        />
+        <SettingsRow
+          icon="adjust"
+          label={t('settings_theme_title')}
+          hint={themeLabel}
+          accent={theme.accent}
+          onPress={() => {
+            void setPreference(preference === 'dark' ? 'light' : 'dark');
+          }}
+        />
       </View>
 
-      <Text style={[styles.section, { color: theme.text }]}>{t('settings_support_section')}</Text>
       <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+          {t('settings_support_section')}
+        </Text>
         <SettingsRow
           icon="phone"
           label={t('settings_call_support')}
           hint={SUPPORT.phoneDisplay}
           accent={theme.accent}
-          onPress={() =>
-            safeOpen(() => openSupportPhone())
-          }
+          onPress={() => safeOpen(() => openSupportPhone())}
         />
         <SettingsRow
           icon="comment"
           label={t('settings_whatsapp_support')}
           hint={SUPPORT.phoneDisplay}
           accent={theme.accent}
-          onPress={() =>
-            safeOpen(() =>
-              openSupportWhatsApp(
-                t('settings_whatsapp_prefill'),
-              ),
-            )
-          }
+          onPress={() => safeOpen(() => openSupportWhatsApp(t('settings_whatsapp_prefill')))}
         />
         <SettingsRow
           icon="envelope"
           label={t('settings_email_support')}
           hint={SUPPORT.email}
-          onPress={() =>
-            safeOpen(() =>
-              openSupportEmail(t('settings_email_subject'), t('settings_email_body')),
-            )
-          }
+          onPress={() => safeOpen(() => openSupportEmail(t('settings_email_subject'), t('settings_email_body')))}
         />
       </View>
 
       {isGuest ? (
-        <SettingsRow
-          icon="sign-in"
-          label={t('guest_gate_sign_in')}
-          hint={t('guest_settings_sign_in_hint')}
-          accent={theme.accent}
-          onPress={() => router.replace({ pathname: '/welcome', params: { focus: 'login' } })}
-        />
-      ) : (
-        <View style={styles.signOutWrap}>
+        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <SettingsRow
-            icon="sign-out"
-            label={t('home_sign_out')}
-            accent={theme.danger}
-            onPress={onSignOut}
+            icon="sign-in"
+            label={t('guest_gate_sign_in')}
+            hint={t('guest_settings_sign_in_hint')}
+            accent={theme.accent}
+            onPress={() => router.replace({ pathname: '/welcome', params: { focus: 'login' } })}
           />
         </View>
+      ) : (
+        <Pressable
+          onPress={onSignOut}
+          disabled={signingOut}
+          style={({ pressed }) => [styles.signOutBtn, { opacity: signingOut || pressed ? 0.7 : 1 }]}>
+          <Text style={[styles.signOutText, { color: theme.textMuted }]}>{t('home_sign_out')}</Text>
+        </Pressable>
       )}
 
       <Modal visible={termsVisible} transparent animationType="fade" onRequestClose={() => setTermsVisible(false)}>
@@ -302,112 +239,36 @@ export default function SettingsScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { width: '100%', maxWidth: 1024, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 48 },
-  profile: {
-    marginBottom: 20,
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 14,
-    borderRadius: 16,
-    borderWidth: 1,
-  },
-  profileName: { fontSize: 20, fontWeight: '800' },
-  profileMeta: { fontSize: 14, marginTop: 4, lineHeight: 20 },
-  penaltyOwed: { fontSize: 14, marginTop: 10, lineHeight: 20, fontWeight: '700' },
-  penaltyOwedRtl: { textAlign: 'right' },
-  loyaltyInlineRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    marginTop: 12,
-  },
-  loyaltyInlineRowRtl: { flexDirection: 'row-reverse' },
-  loyaltyInlineLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flex: 1,
-    minWidth: 0,
-  },
-  loyaltyInlineLeftRtl: { flexDirection: 'row-reverse' },
-  loyaltyInlineLabel: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
-  marketplacePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-  },
-  marketplacePillRtl: { flexDirection: 'row-reverse' },
-  marketplacePillText: { fontSize: 12, fontWeight: '800' },
-  section: {
-    fontSize: 17,
-    fontWeight: '800',
-    marginBottom: 8,
-    marginTop: 8,
-  },
+  content: { width: '100%', maxWidth: 1024, alignSelf: 'center', paddingHorizontal: 16, paddingTop: 12, paddingBottom: 32 },
   card: {
     borderRadius: 16,
     borderWidth: 1,
     paddingHorizontal: 12,
-    marginBottom: 8,
+    paddingTop: 8,
+    paddingBottom: 2,
+    marginBottom: 10,
   },
-  prefRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 64,
-    paddingVertical: 10,
-    paddingHorizontal: 4,
+  groupLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+    marginTop: 2,
   },
-  prefRowBorder: {
-    borderBottomWidth: 1,
-  },
-  prefSideSlot: {
-    width: 54,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  prefTextWrap: { flex: 1 },
-  languageDropdown: {
-    borderWidth: 1,
-    borderRadius: 12,
-    marginTop: 8,
-    marginBottom: 8,
-    overflow: 'hidden',
-  },
-  languageOption: {
-    writingDirection: 'ltr',
-    minHeight: 46,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  languageOptionRtl: { flexDirection: 'row-reverse' },
-  languageOptionText: { fontSize: 14, fontWeight: '600' },
-  themeOptions: { flexDirection: 'row', gap: 8, marginTop: 4, marginBottom: 4 },
-  themeOption: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingVertical: 10,
-    alignItems: 'center',
-  },
-  themeOptionText: { fontSize: 12, fontWeight: '700' },
+  penaltyOwed: { fontSize: 12, marginTop: 4, fontWeight: '700' },
+  loyaltyRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
+  rowRtl: { flexDirection: 'row-reverse' },
+  loyaltyLabel: { fontSize: 12, fontWeight: '600', flexShrink: 1 },
+  loyaltyLink: { fontSize: 12, fontWeight: '800' },
+  textRtl: { textAlign: 'right' },
   termsScroll: { maxHeight: 260, marginBottom: 8 },
   termsBody: { fontSize: 14, lineHeight: 22 },
-  toggleTitle: { fontSize: 15, fontWeight: '700' },
-  toggleHint: { marginTop: 2, fontSize: 12 },
-  toggleNote: { fontSize: 12, marginTop: 8, marginBottom: 4 },
-  toggleTextRtl: { textAlign: 'right' },
-  signOutWrap: { marginTop: 12 },
+  signOutBtn: { marginTop: 8, paddingVertical: 12, alignItems: 'center' },
+  signOutText: { fontSize: 14, fontWeight: '700' },
   modalBackdrop: BOXED_OVERLAY.backdrop,
   modalCard: BOXED_OVERLAY.card,
   modalTitle: { fontSize: 20, fontWeight: '800', marginBottom: 6 },
-  modalLead: { fontSize: 13, lineHeight: 19, marginBottom: 10 },
   modalCloseBtn: {
     marginTop: 14,
     borderWidth: 1,

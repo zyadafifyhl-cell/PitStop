@@ -13,13 +13,14 @@ import {
 import { BOXED_OVERLAY } from '@/constants/Theme';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
-import { toServiceDurationMinutes } from '@/lib/booking/bayCapacityConfig';
+import { sumServicesDurationMinutes } from '@/lib/booking/bayCapacityConfig';
 import { formatShopServicePrice } from '@/lib/booking/shopServicePrice';
 import type { ShopService } from '@/lib/booking/types';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 
 export type WalkInSlotPayload = {
-  carPlate: string;
   carType: string;
+  customerName?: string;
   serviceId?: string;
   serviceName: string;
   serviceNameAr?: string;
@@ -47,9 +48,9 @@ export function WalkInSlotModal({
   onSubmit,
 }: Props) {
   const theme = useAppTheme();
-  const { t, locale } = useI18n();
-  const [plate, setPlate] = useState('');
+  const { t, locale, isRTL } = useI18n();
   const [model, setModel] = useState('');
+  const [customerName, setCustomerName] = useState('');
   const [customService, setCustomService] = useState('');
   const [serviceId, setServiceId] = useState<string | null>(services[0]?.id ?? null);
 
@@ -60,62 +61,70 @@ export function WalkInSlotModal({
 
   useEffect(() => {
     if (!visible) return;
-    setPlate('');
     setModel('');
+    setCustomerName('');
     setCustomService('');
     setServiceId(activeServices[0]?.id ?? null);
   }, [visible, activeServices]);
 
   const selected = activeServices.find((service) => service.id === serviceId);
+  const canSubmit = !!model.trim() && (!!selected || !!customService.trim());
 
   async function handleSubmit() {
-    const carType = model.trim();
+    const carType = toTitleCaseLabelTrimmed(model);
     const fallbackName = customService.trim();
     if (!carType) return;
     if (!selected && !fallbackName) return;
     await onSubmit({
-      carPlate: plate.trim(),
       carType,
+      customerName: toTitleCaseLabelTrimmed(customerName) || undefined,
       serviceId: selected?.id,
       serviceName: selected?.name ?? fallbackName,
       serviceNameAr: selected?.nameAr,
       servicePriceEgp: selected?.priceEgp ?? 0,
-      serviceDurationMinutes: selected?.durationMinutes,
+      serviceDurationMinutes: selected ? sumServicesDurationMinutes([selected]) : undefined,
     });
   }
 
   const fieldStyle = [
     styles.input,
-    { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated },
+    {
+      color: theme.text,
+      borderColor: theme.border,
+      backgroundColor: theme.bgElevated,
+      textAlign: (isRTL ? 'right' : 'left') as 'right' | 'left',
+      writingDirection: (isRTL ? 'rtl' : 'ltr') as 'rtl' | 'ltr',
+    },
   ];
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          <Text style={[styles.title, { color: theme.text }]}>{t('bay_walk_in_title')}</Text>
-          <Text style={[styles.lead, { color: theme.textMuted }]}>
+          <Text style={[styles.title, { color: theme.text }, isRTL && styles.textRtl]}>{t('bay_walk_in_title')}</Text>
+          <Text style={[styles.lead, { color: theme.textMuted }, isRTL && styles.textRtl]}>
             {t('bay_walk_in_lead')} · {dateYmd} {slotTime}
           </Text>
           <ScrollView style={styles.body} keyboardShouldPersistTaps="handled">
-            <Text style={[styles.label, { color: theme.text }]}>{t('walk_in_plate_placeholder')}</Text>
-            <TextInput
-              value={plate}
-              onChangeText={setPlate}
-              autoCapitalize="characters"
-              placeholder={t('walk_in_plate_placeholder')}
-              placeholderTextColor={theme.textDim}
-              style={fieldStyle}
-            />
-            <Text style={[styles.label, { color: theme.text }]}>{t('bay_walk_in_model')}</Text>
+            <Text style={[styles.label, { color: theme.text }, isRTL && styles.textRtl]}>{t('walk_in_car_model_label')}</Text>
             <TextInput
               value={model}
-              onChangeText={setModel}
-              placeholder={t('bay_walk_in_model')}
+              onChangeText={(value) => setModel(toTitleCaseLabel(value))}
+              autoCapitalize="words"
+              placeholder={t('walk_in_car_model_placeholder')}
               placeholderTextColor={theme.textDim}
               style={fieldStyle}
             />
-            <Text style={[styles.label, { color: theme.text }]}>{t('bay_walk_in_service')}</Text>
+            <Text style={[styles.label, { color: theme.text }, isRTL && styles.textRtl]}>{t('walk_in_name_placeholder')}</Text>
+            <TextInput
+              value={customerName}
+              onChangeText={(value) => setCustomerName(toTitleCaseLabel(value))}
+              autoCapitalize="words"
+              placeholder={t('walk_in_name_placeholder')}
+              placeholderTextColor={theme.textDim}
+              style={fieldStyle}
+            />
+            <Text style={[styles.label, { color: theme.text }, isRTL && styles.textRtl]}>{t('bay_walk_in_service')}</Text>
             {activeServices.length ? (
               <View style={styles.chips}>
                 {activeServices.map((service) => {
@@ -149,7 +158,7 @@ export function WalkInSlotModal({
               />
             )}
           </ScrollView>
-          <View style={styles.actions}>
+          <View style={[styles.actions, isRTL && styles.rowRtl]}>
             <Pressable
               onPress={onClose}
               style={[styles.secondary, { borderColor: theme.border }]}>
@@ -157,12 +166,12 @@ export function WalkInSlotModal({
             </Pressable>
             <Pressable
               onPress={() => void handleSubmit()}
-              disabled={busy || !model.trim() || (!selected && !customService.trim())}
+              disabled={busy || !canSubmit}
               style={[
                 styles.primary,
                 {
                   backgroundColor: theme.accent,
-                  opacity: busy || !model.trim() || (!selected && !customService.trim()) ? 0.6 : 1,
+                  opacity: busy || !canSubmit ? 0.6 : 1,
                 },
               ]}>
               {busy ? (
@@ -199,6 +208,8 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 7 },
   actions: { flexDirection: 'row', gap: 8, marginTop: 14 },
+  rowRtl: { flexDirection: 'row-reverse' },
+  textRtl: { textAlign: 'right' },
   secondary: {
     flex: 1,
     borderWidth: 1,

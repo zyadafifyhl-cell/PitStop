@@ -19,6 +19,7 @@ import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
 import { userAlert, userConfirm } from '@/lib/ui/userAlert';
 import { textInputSubmitProps } from '@/lib/ui/textInputSubmit';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 
 type Props = {
   visible: boolean;
@@ -109,7 +110,7 @@ export function PrivacySettingsModal({
       return;
     }
     if (customer) {
-      setName(customer.name);
+      setName(toTitleCaseLabel(customer.name));
       setEmail(customer.email);
       setPhone(customer.phone.replace('+20', '0'));
     }
@@ -238,8 +239,9 @@ export function PrivacySettingsModal({
                   icon="user"
                   label={t('privacy_user_label')}
                   value={name}
-                  onChangeText={setName}
+                  onChangeText={(value) => setName(toTitleCaseLabel(value))}
                   placeholder={t('privacy_user_label')}
+                  autoCapitalize="words"
                 />
                 <ProfileFieldInput
                   icon="envelope"

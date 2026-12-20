@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { CustomerVehicle } from '@/lib/booking/types';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 import {
   addUserVehicleRemote,
   getActiveUserVehicleIdRemote,
@@ -95,8 +96,8 @@ async function migrateLegacyProfile(customerId: string): Promise<CustomerVehicle
     if (!parsed.carType?.trim()) return [];
     const vehicle: CustomerVehicle = {
       id: id(),
-      label: parsed.carType.trim(),
-      makeModel: parsed.carType.trim(),
+      label: toTitleCaseLabelTrimmed(parsed.carType),
+      makeModel: toTitleCaseLabelTrimmed(parsed.carType),
       createdAt: nowIso(),
       updatedAt: nowIso(),
     };
@@ -112,7 +113,15 @@ async function migrateLegacyProfile(customerId: string): Promise<CustomerVehicle
 async function readLocalVehicles(customerId: string): Promise<CustomerVehicle[]> {
   const map = await readMap();
   const rows = map[bucket(customerId)] ?? [];
-  if (rows.length) return rows.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  if (rows.length) {
+    return rows
+      .map((row) => ({
+        ...row,
+        label: toTitleCaseLabel(row.label),
+        makeModel: toTitleCaseLabel(row.makeModel),
+      }))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
   return migrateLegacyProfile(customerId);
 }
 
@@ -191,8 +200,8 @@ export async function addCustomerVehicle(
   const key = bucket(customerId);
   const row: CustomerVehicle = {
     id: id(),
-    label: input.label?.trim() || input.makeModel.trim(),
-    makeModel: input.makeModel.trim(),
+    label: toTitleCaseLabelTrimmed(input.label) || toTitleCaseLabelTrimmed(input.makeModel),
+    makeModel: toTitleCaseLabelTrimmed(input.makeModel),
     color: input.color?.trim() || undefined,
     plate: input.plate?.trim() || undefined,
     createdAt: nowIso(),
@@ -229,8 +238,8 @@ export async function updateCustomerVehicle(
     if (row.id !== vehicleId) return row;
     return {
       ...row,
-      label: input.label?.trim() || row.label,
-      makeModel: input.makeModel?.trim() || row.makeModel,
+      label: toTitleCaseLabelTrimmed(input.label) || row.label,
+      makeModel: toTitleCaseLabelTrimmed(input.makeModel) || row.makeModel,
       color: input.color?.trim() || row.color,
       plate: input.plate?.trim() || row.plate,
       updatedAt: nowIso(),
@@ -299,7 +308,7 @@ export async function getPrimaryVehicle(customerId: string): Promise<CustomerVeh
 
 /** Keep primary vehicle in sync when the Home tab car profile card is saved. */
 export async function syncPrimaryVehicleFromCarType(customerId: string, carType: string): Promise<void> {
-  const trimmed = carType.trim();
+  const trimmed = toTitleCaseLabelTrimmed(carType);
   if (!trimmed) return;
   const rows = await listCustomerVehicles(customerId);
   if (!rows.length) {

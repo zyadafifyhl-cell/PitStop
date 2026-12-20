@@ -29,7 +29,10 @@ import { OwnerReviewsHistory } from '@/components/owner/reviews/OwnerReviewsHist
 import { BayScheduleBoard } from '@/components/owner/BayScheduleBoard';
 import { BookingLifecycleActions } from '@/components/owner/BookingLifecycleActions';
 import { CapacitySettingsCard } from '@/components/owner/CapacitySettingsCard';
+import { WeeklyHoursEditor } from '@/components/owner/WeeklyHoursEditor';
 import { OwnerSectionCard } from '@/components/owner/OwnerSectionCard';
+import { CompactProfileCard } from '@/components/account/CompactProfileCard';
+import { ShopProfileEditModal } from '@/components/owner/ShopProfileEditModal';
 import { WashOwnerPanel } from '@/components/owner/wash/WashOwnerPanel';
 import { StoreInventoryManager } from '@/components/store/owner/StoreInventoryManager';
 import { StoreOrdersPanel } from '@/components/store/owner/StoreOrdersPanel';
@@ -51,7 +54,13 @@ import { useShopAuth } from '@/context/ShopAuthContext';
 import { useAppSignOut } from '@/lib/auth/useAppSignOut';
 import { showCustomConfirm } from '@/lib/ui/CustomConfirmProvider';
 import { userAlert, userConfirm } from '@/lib/ui/userAlert';
-import { bookingStatusLabel, buildScheduledIso, DEFAULT_WORK_CLOSE, DEFAULT_WORK_OPEN, formatBookingDateTime, formatShopScheduleLine, normalizeTimeHm, shopTypeLabel, toDateYmd } from '@/lib/booking/format';
+import { bookingStatusLabel, buildScheduledIso, DEFAULT_WORK_CLOSE, DEFAULT_WORK_OPEN, formatBookingDateTime, formatShopScheduleLine, shopTypeLabel, toDateYmd } from '@/lib/booking/format';
+import {
+  normalizeWeeklyHoursRows,
+  representativeShopHours,
+  weeklyHoursAreValid,
+  weeklyHoursFromExtras,
+} from '@/lib/booking/halfHourTimes';
 import { BookingDatePicker } from '@/components/ui/BookingDatePicker';
 import { buildSlotsForShopDate } from '@/lib/booking/shopSchedule';
 import { isSlotFullError } from '@/lib/booking/bayCapacity';
@@ -77,7 +86,6 @@ import {
   setStoreOperatingStatus,
   shopHasSavedSchedule,
 } from '@/lib/booking/shopExtrasStorage';
-import { defaultWeeklyHours } from '@/lib/booking/shopSchedule';
 import {
   autoCompleteDueBookings,
   completeBookingService,
@@ -100,6 +108,7 @@ import type {
   Booking,
   OwnerNotification,
   OwnerNotificationResolution,
+  ShopDayHours,
   ShopExtras,
   StoreOperatingStatus,
 } from '@/lib/booking/types';
@@ -152,9 +161,11 @@ export default function ShopScreen() {
   const [moreInfoAr, setMoreInfoAr] = useState('');
   const [winchEnabled, setWinchEnabled] = useState(false);
   const [winchPhone, setWinchPhone] = useState('');
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [newServicePrice, setNewServicePrice] = useState('');
   const [workOpenTime, setWorkOpenTime] = useState(DEFAULT_WORK_OPEN);
   const [workCloseTime, setWorkCloseTime] = useState(DEFAULT_WORK_CLOSE);
+  const [weeklyHours, setWeeklyHours] = useState<ShopDayHours[]>(() => weeklyHoursFromExtras(null));
   const [notificationsModalVisible, setNotificationsModalVisible] = useState(false);
   const [decisionTarget, setDecisionTarget] = useState<{
     notification: OwnerNotification;
@@ -202,6 +213,7 @@ export default function ShopScreen() {
     setWinchPhone(row.winchPhone ?? '');
     setWorkOpenTime(row.workOpenTime ?? DEFAULT_WORK_OPEN);
     setWorkCloseTime(row.workCloseTime ?? DEFAULT_WORK_CLOSE);
+    setWeeklyHours(weeklyHoursFromExtras(row));
   }, [shop]);
 
   useEffect(() => {
@@ -784,36 +796,26 @@ export default function ShopScreen() {
 
   async function onSaveSchedule() {
     if (!shop) return;
-    const open = normalizeTimeHm(workOpenTime);
-    const close = normalizeTimeHm(workCloseTime);
-    if (!open || !close) {
+    const nextHours = normalizeWeeklyHoursRows(weeklyHours);
+    if (!weeklyHoursAreValid(nextHours)) {
       setScheduleInlineOk(false);
       showSaveNotice(t('shop_schedule_invalid_title'), t('shop_schedule_invalid_body'));
       return;
     }
-    if (hmToMinutesCloseBeforeOpen(open, close)) {
-      setScheduleInlineOk(false);
-      showSaveNotice(t('shop_schedule_invalid_title'), t('shop_schedule_close_before_open'));
-      return;
-    }
+    const representative = representativeShopHours(nextHours);
     const saved = await setShopSchedule(shop.id, {
-      workOpenTime: open,
-      workCloseTime: close,
+      workOpenTime: representative.openTime,
+      workCloseTime: representative.closeTime,
     });
-    const weeklyHours = defaultWeeklyHours().map((row) => ({
-      ...row,
-      openTime: open,
-      closeTime: close,
-      closed: row.day === 5,
-    }));
-    const withWeekly = await setShopWeeklyHours(shop.id, weeklyHours);
-    setWorkOpenTime(saved.workOpenTime ?? open);
-    setWorkCloseTime(saved.workCloseTime ?? close);
+    const withWeekly = await setShopWeeklyHours(shop.id, nextHours);
+    setWeeklyHours(nextHours);
+    setWorkOpenTime(saved.workOpenTime ?? representative.openTime);
+    setWorkCloseTime(saved.workCloseTime ?? representative.closeTime);
     setShopExtras(withWeekly);
     setScheduleInlineOk(true);
     showSaveNotice(
       t('shop_schedule_saved_title'),
-      `${t('shop_schedule_saved_body')}\n\n${formatShopScheduleLine(open, close, SLOT_GRID_MINUTES, locale)}`,
+      `${t('shop_schedule_saved_body')}\n\n${formatShopScheduleLine(representative.openTime, representative.closeTime, SLOT_GRID_MINUTES, locale)}`,
     );
   }
 
@@ -845,17 +847,11 @@ export default function ShopScreen() {
     }
   }
 
-  function hmToMinutesCloseBeforeOpen(open: string, close: string): boolean {
-    const o = open.split(':').map(Number);
-    const c = close.split(':').map(Number);
-    return c[0] * 60 + c[1] <= o[0] * 60 + o[1];
-  }
-
   async function onSaveProfileInfo() {
-    if (!shop) return;
+    if (!shop) return false;
     if (!profileName.trim() || !profileAddress.trim() || !profilePhone.trim()) {
       Alert.alert(t('shop_profile_invalid_title'), t('shop_profile_invalid_body'));
-      return;
+      return false;
     }
     await setShopProfileInfo(shop.id, {
       profileName,
@@ -870,6 +866,7 @@ export default function ShopScreen() {
       winchPhone: shop.type === 'maintenance' ? winchPhone : undefined,
     });
     await refreshShopExtras();
+    return true;
   }
 
   async function onSetStoreMapPin() {
@@ -979,65 +976,55 @@ export default function ShopScreen() {
 
   const ownerProfileSections = (
     <>
-      <OwnerSectionCard theme={theme} title={t('shop_manage_profile_title')} subtitle={t('shop_manage_lead')}>
-        <TextInput placeholder={t('shop_manage_profile_name_placeholder')} placeholderTextColor={theme.textDim} value={profileName} onChangeText={setProfileName} style={fieldStyle} />
-        <TextInput placeholder={t('shop_manage_profile_name_ar_placeholder')} placeholderTextColor={theme.textDim} value={profileNameAr} onChangeText={setProfileNameAr} style={fieldStyle} />
-        <TextInput placeholder={t('shop_manage_profile_phone_placeholder')} placeholderTextColor={theme.textDim} keyboardType="phone-pad" value={profilePhone} onChangeText={setProfilePhone} style={fieldStyle} />
-        <TextInput placeholder={t('shop_manage_profile_email_placeholder')} placeholderTextColor={theme.textDim} keyboardType="email-address" autoCapitalize="none" value={profileEmail} onChangeText={setProfileEmail} style={fieldStyle} />
-        <TextInput placeholder={t('shop_manage_profile_address_placeholder')} placeholderTextColor={theme.textDim} value={profileAddress} onChangeText={setProfileAddress} style={fieldStyle} />
-        <TextInput placeholder={t('shop_manage_profile_address_ar_placeholder')} placeholderTextColor={theme.textDim} value={profileAddressAr} onChangeText={setProfileAddressAr} style={fieldStyle} />
-        <Text style={[styles.inlineSectionTitle, { color: theme.text }]}>{t('shop_manage_more_info_title')}</Text>
-        <TextInput
-          placeholder={t('shop_manage_more_info_placeholder')}
-          placeholderTextColor={theme.textDim}
-          value={moreInfo}
-          onChangeText={setMoreInfo}
-          multiline
-          style={[fieldStyle, styles.noteInput]}
-        />
-        <TextInput
-          placeholder={t('shop_manage_more_info_ar_placeholder')}
-          placeholderTextColor={theme.textDim}
-          value={moreInfoAr}
-          onChangeText={setMoreInfoAr}
-          multiline
-          style={[fieldStyle, styles.noteInput]}
-        />
-        {(shop.type === 'maintenance' || shop.type === 'winch') ? (
+      <CompactProfileCard
+        name={shopName}
+        subtitle={[profilePhone, profileEmail].filter(Boolean).join(' · ') || t('shop_manage_lead')}
+        editLabel={t('settings_edit_profile')}
+        onEdit={() => setProfileEditOpen(true)}
+      />
+      <ShopProfileEditModal
+        visible={profileEditOpen}
+        title={t('settings_edit_profile_title')}
+        saveLabel={t('shop_manage_save_profile')}
+        onClose={() => setProfileEditOpen(false)}
+        onSave={() => {
+          void onSaveProfileInfo().then((ok) => {
+            if (ok) setProfileEditOpen(false);
+          });
+        }}
+        fields={[
+          { key: 'name', label: t('shop_manage_profile_name_placeholder'), value: profileName, onChangeText: setProfileName },
+          { key: 'nameAr', label: t('shop_manage_profile_name_ar_placeholder'), value: profileNameAr, onChangeText: setProfileNameAr },
+          { key: 'phone', label: t('shop_manage_profile_phone_placeholder'), value: profilePhone, onChangeText: setProfilePhone, keyboardType: 'phone-pad' },
+          { key: 'email', label: t('shop_manage_profile_email_placeholder'), value: profileEmail, onChangeText: setProfileEmail, keyboardType: 'email-address', autoCapitalize: 'none' },
+          { key: 'address', label: t('shop_manage_profile_address_placeholder'), value: profileAddress, onChangeText: setProfileAddress },
+          { key: 'addressAr', label: t('shop_manage_profile_address_ar_placeholder'), value: profileAddressAr, onChangeText: setProfileAddressAr },
+          { key: 'moreInfo', label: t('shop_manage_more_info_placeholder'), value: moreInfo, onChangeText: setMoreInfo, multiline: true },
+          { key: 'moreInfoAr', label: t('shop_manage_more_info_ar_placeholder'), value: moreInfoAr, onChangeText: setMoreInfoAr, multiline: true },
+          ...((shop.type === 'maintenance' || shop.type === 'winch')
+            ? [{ key: 'winchPhone', label: t('shop_manage_winch_phone_placeholder'), value: winchPhone, onChangeText: setWinchPhone, keyboardType: 'phone-pad' as const }]
+            : []),
+        ]}
+        extra={
           <>
-            <Text style={[styles.inlineSectionTitle, { color: theme.text }]}>{t('shop_manage_winch_title')}</Text>
-            <TextInput
-              placeholder={t('shop_manage_winch_phone_placeholder')}
-              placeholderTextColor={theme.textDim}
-              keyboardType="phone-pad"
-              value={winchPhone}
-              onChangeText={setWinchPhone}
-              style={fieldStyle}
-            />
+            <Pressable
+              onPress={onSetStoreMapPin}
+              disabled={capturingGps}
+              style={[styles.secondaryBtn, { borderColor: theme.accent, opacity: capturingGps ? 0.65 : 1 }]}>
+              <Text style={[styles.secondaryBtnText, { color: theme.accent }]}>
+                {capturingGps ? t('store_map_pin_capturing') : t('store_map_pin_button')}
+              </Text>
+            </Pressable>
+            {mapPinCoords ? (
+              <Text style={[styles.meta, { color: theme.textMuted, marginTop: 8 }]}>
+                {t('store_map_pin_coords')
+                  .replace('{lat}', mapPinCoords.latitude.toFixed(5))
+                  .replace('{lng}', mapPinCoords.longitude.toFixed(5))}
+              </Text>
+            ) : null}
           </>
-        ) : null}
-        <Pressable onPress={onSaveProfileInfo} style={[styles.primaryBtn, { backgroundColor: theme.accent }]}>
-          <Text style={[styles.primaryBtnText, { color: theme.onAccent }]}>{t('shop_manage_save_profile')}</Text>
-        </Pressable>
-      </OwnerSectionCard>
-
-      <OwnerSectionCard theme={theme} title={t('store_map_pin_title')} subtitle={t('store_map_pin_lead')}>
-        <Pressable
-          onPress={onSetStoreMapPin}
-          disabled={capturingGps}
-          style={[styles.secondaryBtn, { borderColor: theme.accent, opacity: capturingGps ? 0.65 : 1 }]}>
-          <Text style={[styles.secondaryBtnText, { color: theme.accent }]}>
-            {capturingGps ? t('store_map_pin_capturing') : t('store_map_pin_button')}
-          </Text>
-        </Pressable>
-        {mapPinCoords ? (
-          <Text style={[styles.meta, { color: theme.textMuted, marginTop: 8 }]}>
-            {t('store_map_pin_coords')
-              .replace('{lat}', mapPinCoords.latitude.toFixed(5))
-              .replace('{lng}', mapPinCoords.longitude.toFixed(5))}
-          </Text>
-        ) : null}
-      </OwnerSectionCard>
+        }
+      />
 
       <OwnerSectionCard theme={theme} title={t('shop_profile_album')} subtitle={t('shop_manage_image_label')}>
         <Pressable onPress={onAddShopImage} disabled={pickingImage} style={[styles.secondaryBtn, { borderColor: theme.border, opacity: pickingImage ? 0.65 : 1 }]}>
@@ -1135,18 +1122,15 @@ export default function ShopScreen() {
   const ownerSettingsSections = (
     <>
       <OwnerSectionCard theme={theme} title={t('shop_manage_schedule_title')} subtitle={t('shop_manage_schedule_lead')}>
-        <Text style={[styles.meta, { color: theme.textMuted, marginBottom: 8 }]}>{t('shop_manage_time_format_hint')}</Text>
-        <Text style={[styles.label, { color: theme.text }]}>{t('shop_manage_work_open_label')}</Text>
-        <TextInput placeholder="12:00" placeholderTextColor={theme.textDim} value={workOpenTime} onChangeText={(v) => { setWorkOpenTime(v); setScheduleInlineOk(false); }} style={fieldStyle} />
-        <Text style={[styles.label, { color: theme.text }]}>{t('shop_manage_work_close_label')}</Text>
-        <TextInput placeholder="22:00" placeholderTextColor={theme.textDim} value={workCloseTime} onChangeText={(v) => { setWorkCloseTime(v); setScheduleInlineOk(false); }} style={fieldStyle} />
-        {shopHasSavedSchedule(shopExtras) && shopExtras?.workOpenTime && shopExtras.workCloseTime ? (
-          <Text style={[styles.meta, { color: theme.accent, marginBottom: 8 }]}>
-            {formatShopScheduleLine(shopExtras.workOpenTime, shopExtras.workCloseTime, SLOT_GRID_MINUTES, locale)}
-          </Text>
-        ) : null}
+        <WeeklyHoursEditor
+          hours={weeklyHours}
+          onChange={(hours) => {
+            setWeeklyHours(hours);
+            setScheduleInlineOk(false);
+          }}
+        />
         {scheduleInlineOk ? (
-          <Text style={[styles.meta, { color: theme.accent, fontWeight: '800', marginBottom: 8 }]}>
+          <Text style={[styles.meta, { color: theme.accent, fontWeight: '800', marginBottom: 8, marginTop: 8 }]}>
             ✓ {t('shop_schedule_saved_customer_hint')}
           </Text>
         ) : null}
@@ -1449,16 +1433,11 @@ export default function ShopScreen() {
               </PremiumFeatureGate>
               <StoreOwnerSettings
                 fieldStyle={fieldStyle}
-                workOpenTime={workOpenTime}
-                workCloseTime={workCloseTime}
+                weeklyHours={weeklyHours}
                 scheduleInlineOk={scheduleInlineOk}
                 scheduleHint={storeScheduleHint}
-                onChangeWorkOpenTime={(value) => {
-                  setWorkOpenTime(value);
-                  setScheduleInlineOk(false);
-                }}
-                onChangeWorkCloseTime={(value) => {
-                  setWorkCloseTime(value);
+                onChangeWeeklyHours={(hours) => {
+                  setWeeklyHours(hours);
                   setScheduleInlineOk(false);
                 }}
                 onSaveSchedule={onSaveSchedule}
@@ -1576,6 +1555,8 @@ export default function ShopScreen() {
               onCreated={() => {
                 void refreshBookings();
               }}
+              onRescheduleBooking={openReschedule}
+              onCancelBooking={onCancelActiveBooking}
             />
             {focusedBooking ? (
               <OwnerSectionCard

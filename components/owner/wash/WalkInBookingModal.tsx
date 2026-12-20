@@ -15,14 +15,14 @@ import {
 import { BOXED_OVERLAY } from '@/constants/Theme';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
-import { toServiceDurationMinutes } from '@/lib/booking/bayCapacityConfig';
+import { snapLocalToSlotGridMs, sumServicesDurationMinutes } from '@/lib/booking/bayCapacityConfig';
 import { formatBookingDateTime } from '@/lib/booking/format';
 import { formatEgp, normalizeBookingMoney } from '@/lib/booking/reporting';
 import { formatShopServicePrice } from '@/lib/booking/shopServicePrice';
 import { isSlotFullError } from '@/lib/booking/bayCapacity';
 import { createWalkInBooking, resolveCustomerIdByPhoneRemote } from '@/lib/booking/storage';
 import { createWalkInPosOrder, listShopCustomers } from '@/lib/posRepository';
-import { POS_CAR_TYPES, type PosCarType, type ShopPosCustomer } from '@/lib/posTypes';
+import { POS_CAR_TYPES, type ShopPosCustomer } from '@/lib/posTypes';
 import { listStoreProductsByShop } from '@/lib/store/productRepository';
 import type { StoreProduct } from '@/lib/store/types';
 import type { DbBranchEmployee } from '@/lib/supabase/database.types';
@@ -30,7 +30,7 @@ import { logAndGetSafeErrorMessage } from '@/lib/errors/userError';
 import { userAlert } from '@/lib/ui/userAlert';
 import type { Booking, Shop, ShopService } from '@/lib/booking/types';
 import { isDetailingShopType } from '@/lib/booking/shopCategories';
-import type { TranslationKey } from '@/lib/i18n/strings';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 
 type Props = {
   visible: boolean;
@@ -54,13 +54,7 @@ function buildWalkInMultiServicePayload(services: ShopService[], locale: 'en' | 
     serviceName: names.join(', '),
     serviceNameAr: namesAr.join(locale === 'ar' ? '، ' : ', '),
     servicePriceEgp: services.reduce((sum, service) => sum + service.priceEgp, 0),
-    serviceDurationMinutes: (() => {
-      const minutes = services.reduce(
-        (sum, service) => sum + toServiceDurationMinutes(service.durationMinutes, service.durationUnit),
-        0,
-      );
-      return minutes > 0 ? minutes : undefined;
-    })(),
+    serviceDurationMinutes: sumServicesDurationMinutes(services),
   };
 }
 
@@ -77,9 +71,8 @@ export function WalkInBookingModal({
   const theme = useAppTheme();
   const { t, locale, isRTL } = useI18n();
   const [step, setStep] = useState<Step>('form');
-  const [carType, setCarType] = useState<PosCarType>('sedan');
+  const [carModel, setCarModel] = useState('');
   const [fullName, setFullName] = useState('');
-  const [plate, setPlate] = useState('');
   const [phone, setPhone] = useState('');
   const [notes, setNotes] = useState('');
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
@@ -144,9 +137,8 @@ export function WalkInBookingModal({
   useEffect(() => {
     if (!visible) return;
     setStep('form');
-    setCarType('sedan');
+    setCarModel('');
     setFullName('');
-    setPlate('');
     setPhone('');
     setNotes('');
     setSelectedServiceIds([]);
@@ -169,9 +161,8 @@ export function WalkInBookingModal({
   useEffect(() => {
     if (!visible) return;
     const phoneQuery = phone.trim();
-    const plateQuery = plate.trim();
     const nameQuery = fullName.trim();
-    const searchQuery = phoneQuery.length >= 3 ? phoneQuery : plateQuery.length >= 3 ? plateQuery : nameQuery.length >= 3 ? nameQuery : '';
+    const searchQuery = phoneQuery.length >= 3 ? phoneQuery : nameQuery.length >= 3 ? nameQuery : '';
 
     if (!searchQuery) {
       setResolvingCustomer(false);
@@ -206,13 +197,15 @@ export function WalkInBookingModal({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [phone, plate, fullName, visible, shop.id]);
+  }, [phone, fullName, visible, shop.id]);
 
   function applySavedCustomer(customer: ShopPosCustomer) {
     setPhone(customer.phone);
-    setFullName(customer.fullName);
-    setPlate(customer.licensePlate || '');
-    setCarType(customer.carType);
+    setFullName(toTitleCaseLabel(customer.fullName));
+    const savedModel = customer.carType?.trim() ?? '';
+    setCarModel(
+      POS_CAR_TYPES.includes(savedModel as (typeof POS_CAR_TYPES)[number]) ? '' : toTitleCaseLabel(savedModel),
+    );
     setAppliedCustomerId(customer.id);
   }
 
@@ -239,6 +232,11 @@ export function WalkInBookingModal({
   ];
 
   async function onSubmitForm() {
+    const carType = toTitleCaseLabelTrimmed(carModel);
+    if (!carType) {
+      Alert.alert(t('walk_in_missing_title'), t('walk_in_missing_vehicle'));
+      return;
+    }
     if (selectedServices.length === 0) {
       Alert.alert(t('walk_in_missing_title'), t('walk_in_missing_service'));
       return;
@@ -259,7 +257,7 @@ export function WalkInBookingModal({
         branchId,
         carType,
         customerPhone: phone.trim() || undefined,
-        customerName: fullName.trim() || undefined,
+        customerName: toTitleCaseLabelTrimmed(fullName) || undefined,
         customerId: resolvedCustomerId,
         skipPhoneLookup: true,
         serviceId: aggregated.serviceId,
@@ -267,9 +265,8 @@ export function WalkInBookingModal({
         serviceNameAr: aggregated.serviceNameAr,
         servicePriceEgp: aggregated.servicePriceEgp,
         serviceDurationMinutes: aggregated.serviceDurationMinutes,
-        carPlate: plate.trim() || undefined,
         customerNotes: notes.trim() || undefined,
-        scheduledAt: new Date().toISOString(),
+        scheduledAt: new Date(snapLocalToSlotGridMs(Date.now())).toISOString(),
         initialStatus: 'in_progress',
       });
 
@@ -282,8 +279,7 @@ export function WalkInBookingModal({
             price: serviceTotals.totalPriceEgp,
             carType,
             phone: phone.trim() || undefined,
-            fullName: fullName.trim() || undefined,
-            licensePlate: plate.trim() || undefined,
+            fullName: toTitleCaseLabelTrimmed(fullName) || undefined,
             employeeId: selectedEmployeeId && isUuid(selectedEmployeeId) ? selectedEmployeeId : undefined,
             notes: notes.trim() || undefined,
             items: accessoryItems,
@@ -343,6 +339,25 @@ export function WalkInBookingModal({
 
           {step === 'form' ? (
             <ScrollView contentContainerStyle={styles.formScroll} keyboardShouldPersistTaps="handled">
+              <Text style={[styles.sectionLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+                {t('walk_in_car_model_label')}
+              </Text>
+              <TextInput
+                value={carModel}
+                onChangeText={(value) => setCarModel(toTitleCaseLabel(value))}
+                autoCapitalize="words"
+                placeholder={t('walk_in_car_model_placeholder')}
+                placeholderTextColor={theme.textDim}
+                style={fieldStyle}
+              />
+              <TextInput
+                value={fullName}
+                onChangeText={(value) => setFullName(toTitleCaseLabel(value))}
+                autoCapitalize="words"
+                placeholder={t('walk_in_name_placeholder')}
+                placeholderTextColor={theme.textDim}
+                style={fieldStyle}
+              />
               <TextInput
                 value={phone}
                 onChangeText={onPhoneChange}
@@ -351,45 +366,6 @@ export function WalkInBookingModal({
                 keyboardType="phone-pad"
                 style={fieldStyle}
               />
-              <TextInput
-                value={fullName}
-                onChangeText={setFullName}
-                placeholder={t('walk_in_name_placeholder')}
-                placeholderTextColor={theme.textDim}
-                style={fieldStyle}
-              />
-              <TextInput
-                value={plate}
-                onChangeText={setPlate}
-                placeholder={t('walk_in_plate_placeholder')}
-                placeholderTextColor={theme.textDim}
-                autoCapitalize="characters"
-                style={fieldStyle}
-              />
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
-                {t('walk_in_car_type_label')}
-              </Text>
-              <View style={styles.chipWrap}>
-                {POS_CAR_TYPES.map((type) => {
-                  const selected = carType === type;
-                  return (
-                    <Pressable
-                      key={type}
-                      onPress={() => setCarType(type)}
-                      style={[
-                        styles.chip,
-                        {
-                          borderColor: selected ? theme.accent : theme.border,
-                          backgroundColor: selected ? theme.accentSoft : theme.bgElevated,
-                        },
-                      ]}>
-                      <Text style={{ color: selected ? theme.accent : theme.text, fontWeight: '700', fontSize: 12 }}>
-                        {t(`pos_car_${type}` as TranslationKey)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
               <Text style={[styles.fieldHint, { color: theme.textDim }, isRTL && styles.textRtl]}>
                 {t('walk_in_phone_hint')}
               </Text>
@@ -428,8 +404,9 @@ export function WalkInBookingModal({
                           <Text style={[styles.suggestMeta, { color: theme.textMuted }, isRTL && styles.textRtl]}>
                             {t('walk_in_found_customer').replace('{visits}', String(customer.totalVisits))}
                             {customer.phone ? ` · ${customer.phone}` : ''}
-                            {customer.licensePlate
-                              ? ` · ${t('walk_in_suggest_plate').replace('{plate}', customer.licensePlate)}`
+                            {customer.carType &&
+                            !POS_CAR_TYPES.includes(customer.carType as (typeof POS_CAR_TYPES)[number])
+                              ? ` · ${customer.carType}`
                               : ''}
                           </Text>
                         </View>

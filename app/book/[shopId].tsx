@@ -62,7 +62,8 @@ import {
 import { listSlotLocksForDay, type SlotLock } from '@/lib/booking/slotLocks';
 import { isSlotFullError, overlayLiveSlotAvailability } from '@/lib/booking/bayCapacity';
 import { useDataChanges } from '@/lib/data/dataChanges';
-import { SLOT_GRID_MINUTES, toServiceDurationMinutes } from '@/lib/booking/bayCapacityConfig';
+import { sumServicesDurationMinutes } from '@/lib/booking/bayCapacityConfig';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 import {
   cancelCustomerServiceBooking,
   createBooking,
@@ -252,7 +253,7 @@ export default function BookShopScreen() {
   const applyVehicleToBooking = useCallback((vehicle: CustomerVehicle | null) => {
     if (!vehicle) return;
     setVehicleId(vehicle.id);
-    setCarType(vehicle.makeModel);
+    setCarType(toTitleCaseLabel(vehicle.makeModel));
     setCarColor(vehicle.color ?? '');
   }, []);
 
@@ -478,13 +479,10 @@ export default function BookShopScreen() {
 
   const hasOwnerSchedule = shopHasCustomerSchedule(shopExtras) || shopHasSavedSchedule(shopExtras);
 
-  const selectedDurationMinutes = useMemo(() => {
-    const total = selectedServices.reduce(
-      (sum, service) => sum + toServiceDurationMinutes(service.durationMinutes, service.durationUnit),
-      0,
-    );
-    return total > 0 ? total : SLOT_GRID_MINUTES;
-  }, [selectedServices]);
+  const selectedDurationMinutes = useMemo(
+    () => sumServicesDurationMinutes(selectedServices),
+    [selectedServices],
+  );
 
   useEffect(() => {
     const timer = setInterval(() => setSlotNowMs(Date.now()), 30_000);
@@ -604,7 +602,7 @@ export default function BookShopScreen() {
       userAlert(t('book_missing_title'), t('book_missing_phone_profile'));
       return;
     }
-    if (!carType.trim()) {
+    if (!toTitleCaseLabelTrimmed(carType)) {
       userAlert(t('book_missing_title'), t('book_missing_car_type'));
       return;
     }
@@ -676,7 +674,7 @@ export default function BookShopScreen() {
         branchId: bookingBranchId,
         customerId: customer?.id,
         customerPhone: normalizedPhone,
-        carType: carType.trim(),
+        carType: toTitleCaseLabelTrimmed(carType),
         carColor: carColor.trim(),
         scheduledAt,
         serviceId: selectedServices[0]?.id,
@@ -696,10 +694,10 @@ export default function BookShopScreen() {
         cartLineItems: isBogoOffer ? cartLineItems : undefined,
         rawServicesTotalEgp: rawServiceTotal,
       });
-      if (customer?.id && vehicleId && carType.trim()) {
+      if (customer?.id && vehicleId && toTitleCaseLabelTrimmed(carType)) {
         await updateCustomerVehicle(customer.id, vehicleId, {
-          makeModel: carType.trim(),
-          label: carType.trim(),
+          makeModel: toTitleCaseLabelTrimmed(carType),
+          label: toTitleCaseLabelTrimmed(carType),
           color: carColor.trim() || undefined,
         });
       }
@@ -1054,7 +1052,8 @@ export default function BookShopScreen() {
               placeholder={t('book_car_type_placeholder')}
               placeholderTextColor={theme.textDim}
               value={carType}
-              onChangeText={setCarType}
+              onChangeText={(value) => setCarType(toTitleCaseLabel(value))}
+              autoCapitalize="words"
               style={inputStyle(theme)}
             />
 

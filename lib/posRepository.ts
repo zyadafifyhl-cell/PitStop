@@ -12,7 +12,6 @@ import {
     type PayrollRecordType,
     type PeakHourBucket,
     type PeakWeekdayBucket,
-    type PosCarType,
     type PosJobOrder,
     type PosOrderItemInput,
     type PosShift,
@@ -24,6 +23,7 @@ import {
     type ShopPosCustomer
 } from '@/lib/posTypes';
 import { getSupabase } from '@/lib/supabase/client';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 import type { DbBranchEmployee } from '@/lib/supabase/database.types';
 
 function num(value: unknown): number {
@@ -36,9 +36,9 @@ function mapCustomer(row: Record<string, unknown>): ShopPosCustomer {
     id: String(row.id),
     shopId: String(row.shop_id),
     phone: String(row.phone ?? ''),
-    fullName: String(row.full_name ?? ''),
+    fullName: toTitleCaseLabel(String(row.full_name ?? '')),
     licensePlate: row.license_plate ? String(row.license_plate) : undefined,
-    carType: (row.car_type as PosCarType) || 'sedan',
+    carType: toTitleCaseLabel(String(row.car_type ?? '')),
     totalVisits: num(row.total_visits),
     lastVisitAt: row.last_visit_at ? String(row.last_visit_at) : undefined,
     notes: row.notes ? String(row.notes) : undefined,
@@ -81,7 +81,7 @@ export async function listShopCustomers(shopId: string, query?: string): Promise
   let request = supabase.from('customers').select('*').eq('shop_id', shopId).order('last_visit_at', { ascending: false, nullsFirst: false });
   const q = query?.trim().replace(/[%_\\,()]/g, '');
   if (q) {
-    request = request.or(`phone.ilike.%${q}%,license_plate.ilike.%${q}%,full_name.ilike.%${q}%`);
+    request = request.or(`phone.ilike.%${q}%,full_name.ilike.%${q}%,car_type.ilike.%${q}%`);
   }
   const { data, error } = await request.limit(80);
   if (error || !data) return [];
@@ -148,9 +148,9 @@ export async function createWalkInPosOrder(input: {
     p_shop_id: input.shopId,
     p_service_id: input.serviceId,
     p_price: input.price,
-    p_car_type: input.carType,
+    p_car_type: toTitleCaseLabelTrimmed(input.carType) || input.carType,
     p_phone: input.phone ?? null,
-    p_full_name: input.fullName ?? '',
+    p_full_name: toTitleCaseLabelTrimmed(input.fullName) || '',
     p_license_plate: input.licensePlate ?? null,
     p_employee_id: input.employeeId ?? null,
     p_notes: input.notes ?? null,
@@ -207,7 +207,7 @@ export async function listPosJobOrders(shopId: string): Promise<PosJobOrder[]> {
     return {
       id: String(row.id),
       shopId: String(row.shop_id),
-      carType: String(row.car_type ?? ''),
+      carType: toTitleCaseLabel(String(row.car_type ?? '')),
       price: num(row.total_amount) || num(row.price),
       depositPaid: num(row.deposit_paid),
       remainingBalance: num(row.remaining_balance),
@@ -219,7 +219,7 @@ export async function listPosJobOrders(shopId: string): Promise<PosJobOrder[]> {
           : 'ready_for_delivery',
       createdAt: String(row.created_at),
       notes: row.notes ? String(row.notes) : undefined,
-      customerName: profile?.full_name,
+      customerName: profile?.full_name ? toTitleCaseLabel(profile.full_name) : profile?.full_name,
       customerPhone: profile?.phone,
     };
   });

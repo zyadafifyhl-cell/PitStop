@@ -27,6 +27,7 @@ import { resolveReturnTo } from '@/lib/auth/returnTo';
 import { preventAuthFormRefresh } from '@/lib/auth/classifySignInError';
 import { textInputSubmitProps } from '@/lib/ui/textInputSubmit';
 import { userAlert } from '@/lib/ui/userAlert';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 
 const SESSION_KEY = '@pitstop/customer-session';
 
@@ -154,7 +155,7 @@ export default function WelcomeScreen() {
   }, [pending, isPendingOwner, t]);
 
   async function saveRegisterVehiclesForCustomer(customerId: string) {
-    const rows = registerVehicles.map((row) => row.makeModel.trim()).filter(Boolean);
+    const rows = registerVehicles.map((row) => toTitleCaseLabelTrimmed(row.makeModel)).filter(Boolean);
     for (const makeModel of rows) {
       await addCustomerVehicle(customerId, { makeModel });
     }
@@ -352,7 +353,8 @@ export default function WelcomeScreen() {
                       placeholder={t('customer_name_placeholder')}
                       placeholderTextColor={theme.textDim}
                       value={name}
-                      onChangeText={setName}
+                      onChangeText={(value) => setName(toTitleCaseLabel(value))}
+                      autoCapitalize="words"
                       style={[styles.input, { backgroundColor: theme.bgElevated, borderColor: theme.border, color: theme.text }]}
                     />
                     <TextInput
@@ -401,9 +403,12 @@ export default function WelcomeScreen() {
                           placeholder={t('auth_register_vehicle_placeholder')}
                           placeholderTextColor={theme.textDim}
                           value={vehicle.makeModel}
+                          autoCapitalize="words"
                           onChangeText={(value) =>
                             setRegisterVehicles((rows) =>
-                              rows.map((row) => (row.id === vehicle.id ? { ...row, makeModel: value } : row)),
+                              rows.map((row) =>
+                                row.id === vehicle.id ? { ...row, makeModel: toTitleCaseLabel(value) } : row,
+                              ),
                             )
                           }
                           style={[

@@ -12,8 +12,8 @@ import {
   View,
 } from 'react-native';
 
+import { CompactProfileCard } from '@/components/account/CompactProfileCard';
 import { MerchantNavRow } from '@/components/owner/merchant/MerchantNavRow';
-import { MerchantSettingsCard } from '@/components/owner/merchant/MerchantSettingsCard';
 import { useI18n } from '@/context/I18nContext';
 import { useShopAuth } from '@/context/ShopAuthContext';
 import { useAppTheme, useThemePreference } from '@/context/ThemePreferenceContext';
@@ -46,6 +46,7 @@ export default function MerchantSettingsScreen() {
     staff?.role === 'owner' || staff?.role === 'branch_manager'
       ? t('wash_role_owner')
       : t('merchant_settings_role_unknown');
+  const themeLabel = preference === 'dark' ? t('settings_theme_dark') : t('settings_theme_light');
 
   const loadBranch = useCallback(async () => {
     if (!shop) {
@@ -98,10 +99,6 @@ export default function MerchantSettingsScreen() {
     });
   }
 
-  function onToggleLanguage() {
-    void setLocale(locale === 'ar' ? 'en' : 'ar');
-  }
-
   function onOpenSupport() {
     Alert.alert(t('merchant_settings_support_contact_row'), t('merchant_settings_support_contact_subtitle'), [
       { text: t('alert_cancel'), style: 'cancel' },
@@ -139,92 +136,84 @@ export default function MerchantSettingsScreen() {
     );
   }
 
+  const subtitle = [displayEmail, roleLabel, loading ? null : branchName ? `${t('wash_branch_label')}: ${branchName}` : null]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <ScrollView style={[styles.screen, { backgroundColor: theme.bg }]} contentContainerStyle={styles.content}>
-      <MerchantSettingsCard theme={theme}>
-        <Text style={[styles.profileName, { color: theme.text }, isRTL && styles.textRtl]}>{displayName}</Text>
-        <Text style={[styles.profileEmail, { color: theme.textMuted }, isRTL && styles.textRtl]}>{displayEmail}</Text>
-        <View style={[styles.roleBadge, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}>
-          <Text style={[styles.roleBadgeText, { color: theme.accent }]}>{roleLabel}</Text>
-        </View>
-        {loading ? (
-          <ActivityIndicator color={theme.accent} style={{ marginTop: 10 }} />
-        ) : branchName ? (
-          <Text style={[styles.branchHint, { color: theme.textDim }, isRTL && styles.textRtl]}>
-            {t('wash_branch_label')}: {branchName}
-          </Text>
-        ) : null}
-      </MerchantSettingsCard>
+      <CompactProfileCard name={displayName} subtitle={subtitle} />
 
-      <MerchantSettingsCard theme={theme} title={t('merchant_settings_security_title')}>
+      <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+          {t('merchant_settings_security_title')}
+        </Text>
         <MerchantNavRow
           theme={theme}
+          icon="lock"
           label={t('merchant_settings_change_password')}
           subtitle={t('merchant_settings_change_password_subtitle')}
           onPress={() => router.push('/shop/merchant-password')}
           showDivider={false}
         />
-      </MerchantSettingsCard>
+      </View>
 
-      <MerchantSettingsCard theme={theme} title={t('merchant_settings_preferences_title')}>
+      <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+          {t('merchant_settings_preferences_title')}
+        </Text>
         <MerchantNavRow
           theme={theme}
+          icon="language"
           label={t('merchant_settings_language_row')}
           subtitle={locale === 'ar' ? t('merchant_settings_language_current_ar') : t('merchant_settings_language_current_en')}
-          onPress={onToggleLanguage}
+          onPress={() => {
+            void setLocale(locale === 'ar' ? 'en' : 'ar');
+          }}
         />
-        <View style={styles.themeBlock}>
-          <Text style={[styles.themeLabel, { color: theme.text }, isRTL && styles.textRtl]}>
-            {preference === 'dark' ? t('settings_theme_dark') : t('settings_theme_light')}
-          </Text>
-          <View style={styles.themeOptions}>
-            {(['light', 'dark'] as const).map((option) => (
-              <Pressable
-                key={option}
-                onPress={() => setPreference(option)}
-                style={[
-                  styles.themeOption,
-                  {
-                    borderColor: preference === option ? theme.accent : theme.border,
-                    backgroundColor: preference === option ? theme.accent : theme.bg,
-                  },
-                ]}>
-                <Text style={[styles.themeOptionText, { color: preference === option ? theme.onAccent : theme.text }]}>
-                  {option === 'light' ? t('settings_theme_light') : t('settings_theme_dark')}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </View>
-      </MerchantSettingsCard>
-
-      <MerchantSettingsCard theme={theme} title={t('merchant_settings_support_legal_title')}>
         <MerchantNavRow
           theme={theme}
+          icon="adjust"
+          label={t('settings_theme_title')}
+          subtitle={themeLabel}
+          onPress={() => setPreference(preference === 'dark' ? 'light' : 'dark')}
+          showDivider={false}
+        />
+      </View>
+
+      <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+          {t('merchant_settings_support_legal_title')}
+        </Text>
+        <MerchantNavRow
+          theme={theme}
+          icon="file-text-o"
           label={t('merchant_settings_terms_row')}
           subtitle={t('merchant_settings_terms_subtitle')}
           onPress={() => router.push('/shop/merchant-terms')}
         />
         <MerchantNavRow
           theme={theme}
+          icon="shield"
           label={t('merchant_settings_privacy_row')}
           subtitle={t('merchant_settings_privacy_subtitle')}
           onPress={() => router.push('/shop/merchant-privacy')}
         />
         <MerchantNavRow
           theme={theme}
+          icon="life-ring"
           label={t('merchant_settings_support_contact_row')}
           subtitle={t('merchant_settings_support_contact_subtitle')}
           onPress={onOpenSupport}
           showDivider={false}
         />
-      </MerchantSettingsCard>
+      </View>
 
       <Pressable
         onPress={onSignOutPress}
         disabled={signingOut}
-        style={[styles.signOutBtn, { borderColor: theme.danger, opacity: signingOut ? 0.65 : 1 }]}>
-        <Text style={[styles.signOutText, { color: theme.danger }]}>{t('merchant_settings_sign_out')}</Text>
+        style={({ pressed }) => [styles.signOutBtn, { opacity: signingOut || pressed ? 0.7 : 1 }]}>
+        <Text style={[styles.signOutText, { color: theme.textMuted }]}>{t('merchant_settings_sign_out')}</Text>
       </Pressable>
     </ScrollView>
   );
@@ -232,41 +221,27 @@ export default function MerchantSettingsScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { width: '100%', maxWidth: 1024, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 48 },
+  content: { width: '100%', maxWidth: 1024, alignSelf: 'center', paddingHorizontal: 16, paddingTop: 12, paddingBottom: 32 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   empty: { textAlign: 'center', fontSize: 14, lineHeight: 20, marginBottom: 16 },
   primaryBtn: { borderRadius: 9, paddingHorizontal: 20, paddingVertical: 12 },
   primaryBtnText: { fontSize: 15, fontWeight: '600', letterSpacing: 0.5 },
-  profileName: { fontSize: 20, fontWeight: '900', marginBottom: 4 },
-  profileEmail: { fontSize: 14, lineHeight: 20 },
-  roleBadge: {
-    alignSelf: 'flex-start',
+  card: {
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: 16,
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    marginTop: 12,
+    paddingTop: 8,
+    paddingBottom: 2,
+    marginBottom: 10,
   },
-  roleBadgeText: { fontSize: 12, fontWeight: '800' },
-  branchHint: { fontSize: 12, marginTop: 10 },
+  groupLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
   textRtl: { textAlign: 'right' },
-  themeBlock: { paddingTop: 4, paddingBottom: 8 },
-  themeLabel: { fontSize: 13, fontWeight: '700', marginBottom: 10 },
-  themeOptions: { flexDirection: 'row', gap: 8 },
-  themeOption: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingVertical: 10,
-    alignItems: 'center',
-  },
-  themeOptionText: { fontSize: 11, fontWeight: '700', textAlign: 'center' },
-  signOutBtn: {
-    borderWidth: 1,
-    borderRadius: 9,
-    paddingVertical: 14,
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  signOutText: { fontSize: 16, fontWeight: '600', letterSpacing: 0.5 },
+  signOutBtn: { marginTop: 8, paddingVertical: 12, alignItems: 'center' },
+  signOutText: { fontSize: 14, fontWeight: '700' },
 });

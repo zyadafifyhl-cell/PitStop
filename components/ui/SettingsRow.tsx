@@ -23,7 +23,7 @@ export function SettingsRow({ icon, label, hint, onPress, accent }: Props) {
       style={({ pressed }) => [styles.row, { borderBottomColor: theme.border }, pressed && styles.pressed]}>
       <View style={styles.sideSlot}>
         <View style={[styles.iconWrap, { backgroundColor: resolvedAccent === theme.accent ? theme.accentSoft : `${resolvedAccent}18` }]}>
-          <FontAwesome name={icon} size={18} color={resolvedAccent} />
+          <FontAwesome name={icon} size={14} color={resolvedAccent} />
         </View>
       </View>
       <View style={styles.textWrap}>
@@ -31,7 +31,7 @@ export function SettingsRow({ icon, label, hint, onPress, accent }: Props) {
         {hint ? <Text style={[styles.hint, { color: theme.textMuted }, isRTL && styles.textRtl]}>{hint}</Text> : null}
       </View>
       <View style={styles.sideSlot}>
-        <FontAwesome name={isRTL ? 'chevron-left' : 'chevron-right'} size={14} color={theme.textDim} />
+        <FontAwesome name={isRTL ? 'chevron-left' : 'chevron-right'} size={12} color={theme.textDim} />
       </View>
     </Pressable>
   );
@@ -41,26 +41,27 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingVertical: 14,
-    paddingHorizontal: 4,
-    borderBottomWidth: 1,
+    gap: 10,
+    minHeight: 48,
+    paddingVertical: 8,
+    paddingHorizontal: 2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   pressed: { opacity: 0.85 },
   sideSlot: {
-    width: 40,
+    width: 32,
     alignItems: 'center',
     justifyContent: 'center',
   },
   iconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+    width: 32,
+    height: 32,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   textWrap: { flex: 1 },
   textRtl: { textAlign: 'right' },
-  label: { fontSize: 16, fontWeight: '600' },
-  hint: { fontSize: 13, marginTop: 2 },
+  label: { fontSize: 14, fontWeight: '700' },
+  hint: { fontSize: 12, marginTop: 1 },
 });

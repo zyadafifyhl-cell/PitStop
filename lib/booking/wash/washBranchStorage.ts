@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { patchShopCoordinates, updateShopContactPhoneRemote } from '@/lib/booking/catalogRepository';
 import { getShopExtras, setShopWeeklyHours } from '@/lib/booking/shopExtrasStorage';
+import { representativeShopHours } from '@/lib/booking/halfHourTimes';
 import { defaultWeeklyHours } from '@/lib/booking/shopSchedule';
 import type { Shop, ShopDayHours, ShopOffer, ShopService } from '@/lib/booking/types';
 import type { ShopStaffUser } from '@/lib/shop/shopStaffUser';
@@ -404,10 +405,15 @@ export async function saveWashBranchWeeklyHours(
   weeklyHours: ShopDayHours[],
   ctx?: WashBranchContext,
 ): Promise<WashBranch> {
+  const representative = representativeShopHours(weeklyHours);
   const { branch, remoteSaved } = await updateActiveWashBranch(
     shop,
     {
       weeklyHours,
+      openingTime: representative.openTime,
+      closingTime: representative.closeTime,
+      workOpenTime: representative.openTime,
+      workCloseTime: representative.closeTime,
       scheduleSavedAt: nowIso(),
     },
     ctx,

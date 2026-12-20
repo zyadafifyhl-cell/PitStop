@@ -72,7 +72,7 @@ export type ShopPosCustomer = {
   phone: string;
   fullName: string;
   licensePlate?: string;
-  carType: PosCarType;
+  carType: string;
   totalVisits: number;
   lastVisitAt?: string;
   notes?: string;

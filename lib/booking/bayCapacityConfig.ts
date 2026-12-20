@@ -18,6 +18,26 @@ export function toServiceDurationMinutes(
   return Math.round(value);
 }
 
+/** Same duration total used by app checkout and walk-in POS. */
+export function sumServicesDurationMinutes(
+  services: Array<{ durationMinutes?: number | null; durationUnit?: 'minutes' | 'hours' | 'days' }>,
+): number {
+  const total = services.reduce(
+    (sum, service) => sum + toServiceDurationMinutes(service.durationMinutes, service.durationUnit),
+    0,
+  );
+  return total > 0 ? total : SLOT_GRID_MINUTES;
+}
+
+/** Floor a local timestamp onto the 30-minute Live Day grid. */
+export function snapLocalToSlotGridMs(ms: number, slotMinutes = SLOT_GRID_MINUTES): number {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return ms;
+  const minutes = date.getMinutes();
+  date.setMinutes(minutes - (minutes % slotMinutes), 0, 0);
+  return date.getTime();
+}
+
 export function formatPgTime(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
   const match = /^(\d{1,2}):(\d{2})/.exec(value.trim());

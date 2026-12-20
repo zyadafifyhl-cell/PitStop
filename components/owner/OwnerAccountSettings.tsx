@@ -5,7 +5,6 @@ import * as Linking from 'expo-linking';
 import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { MerchantNavRow } from '@/components/owner/merchant/MerchantNavRow';
-import { OwnerSectionCard } from '@/components/owner/OwnerSectionCard';
 import { OwnerShopAreaCard } from '@/components/owner/OwnerShopAreaCard';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme, useThemePreference } from '@/context/ThemePreferenceContext';
@@ -26,6 +25,7 @@ export function OwnerAccountSettings({ extraPreferenceRows = [] }: Props) {
   const { t, locale, setLocale, isRTL } = useI18n();
   const { preference, setPreference } = useThemePreference();
   const { signOut, busy: signingOut } = useAppSignOut();
+  const themeLabel = preference === 'dark' ? t('settings_theme_dark') : t('settings_theme_light');
 
   async function clearLocalPitstopCache() {
     try {
@@ -84,111 +84,111 @@ export function OwnerAccountSettings({ extraPreferenceRows = [] }: Props) {
   return (
     <>
       <OwnerShopAreaCard />
-
-      <OwnerSectionCard theme={theme} title={t('merchant_settings_security_title')}>
+      <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+          {t('merchant_settings_security_title')}
+        </Text>
         <MerchantNavRow
           theme={theme}
+          icon="lock"
           label={t('merchant_settings_change_password')}
           subtitle={t('merchant_settings_change_password_subtitle')}
           onPress={() => router.push('/shop/merchant-password')}
           showDivider={false}
         />
-      </OwnerSectionCard>
+      </View>
 
-      <OwnerSectionCard theme={theme} title={t('merchant_settings_preferences_title')}>
+      <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+          {t('merchant_settings_preferences_title')}
+        </Text>
         <MerchantNavRow
           theme={theme}
+          icon="language"
           label={t('merchant_settings_language_row')}
           subtitle={locale === 'ar' ? t('merchant_settings_language_current_ar') : t('merchant_settings_language_current_en')}
           onPress={() => {
             void setLocale(locale === 'ar' ? 'en' : 'ar');
           }}
         />
-        <View style={[styles.themeBlock, { borderBottomColor: theme.border }, extraPreferenceRows.length === 0 && styles.themeBlockLast]}>
-          <Text style={[styles.themeLabel, { color: theme.text, textAlign: isRTL ? 'right' : 'left' }]}>
-            {t('settings_theme_title')}
-          </Text>
-          <View style={[styles.themeOptions, isRTL && styles.rowReverse]}>
-            {(['light', 'dark'] as const).map((option) => {
-              const active = preference === option;
-              return (
-                <Pressable
-                  key={option}
-                  onPress={() => void setPreference(option)}
-                  style={[
-                    styles.themeOption,
-                    {
-                      borderColor: active ? theme.accent : theme.border,
-                      backgroundColor: active ? theme.accent : theme.bg,
-                    },
-                  ]}>
-                  <Text style={[styles.themeOptionText, { color: active ? theme.onAccent : theme.text }]}>
-                    {option === 'light' ? t('settings_theme_light') : t('settings_theme_dark')}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
+        <MerchantNavRow
+          theme={theme}
+          icon="adjust"
+          label={t('settings_theme_title')}
+          subtitle={themeLabel}
+          onPress={() => {
+            void setPreference(preference === 'dark' ? 'light' : 'dark');
+          }}
+          showDivider={extraPreferenceRows.length > 0}
+        />
         {extraPreferenceRows.map((row, index) => (
           <MerchantNavRow
             key={row.label}
             theme={theme}
+            icon="bell-o"
             label={row.label}
             subtitle={row.subtitle}
             onPress={row.onPress}
             showDivider={index < extraPreferenceRows.length - 1}
           />
         ))}
-      </OwnerSectionCard>
+      </View>
 
-      <OwnerSectionCard theme={theme} title={t('merchant_settings_support_legal_title')}>
+      <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+          {t('merchant_settings_support_legal_title')}
+        </Text>
         <MerchantNavRow
           theme={theme}
+          icon="file-text-o"
           label={t('merchant_settings_terms_row')}
           subtitle={t('merchant_settings_terms_subtitle')}
           onPress={() => router.push('/shop/merchant-terms')}
         />
         <MerchantNavRow
           theme={theme}
+          icon="shield"
           label={t('merchant_settings_privacy_row')}
           subtitle={t('merchant_settings_privacy_subtitle')}
           onPress={() => router.push('/shop/merchant-privacy')}
         />
         <MerchantNavRow
           theme={theme}
+          icon="life-ring"
           label={t('merchant_settings_support_contact_row')}
           subtitle={t('merchant_settings_support_contact_subtitle')}
           onPress={onOpenSupport}
           showDivider={false}
         />
-      </OwnerSectionCard>
+      </View>
 
       <Pressable
         onPress={onSignOutPress}
         disabled={signingOut}
-        style={[styles.signOutBtn, { borderColor: theme.danger, opacity: signingOut ? 0.65 : 1 }]}>
-        <Text style={[styles.signOutText, { color: theme.danger }]}>{t('merchant_settings_sign_out')}</Text>
+        style={({ pressed }) => [styles.signOutBtn, { opacity: signingOut || pressed ? 0.7 : 1 }]}>
+        <Text style={[styles.signOutText, { color: theme.textMuted }]}>{t('merchant_settings_sign_out')}</Text>
       </Pressable>
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  signOutBtn: {
+  card: {
     borderWidth: 1,
-    borderRadius: 14,
-    paddingVertical: 14,
-    alignItems: 'center',
-    marginTop: 4,
-    marginBottom: 8,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 2,
+    marginBottom: 10,
   },
-  signOutText: { fontSize: 16, fontWeight: '800' },
-  themeBlock: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  themeBlockLast: { borderBottomWidth: 0 },
-  themeLabel: { fontSize: 15, fontWeight: '700', marginBottom: 10 },
-  themeOptions: { flexDirection: 'row', gap: 10 },
-  rowReverse: { flexDirection: 'row-reverse' },
-  themeOption: { flex: 1, borderWidth: 1, borderRadius: 999, paddingVertical: 11, alignItems: 'center' },
-  themeOptionText: { fontSize: 14, fontWeight: '800' },
+  groupLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  textRtl: { textAlign: 'right' },
+  signOutBtn: { marginTop: 6, marginBottom: 8, paddingVertical: 12, alignItems: 'center' },
+  signOutText: { fontSize: 14, fontWeight: '700' },
 });

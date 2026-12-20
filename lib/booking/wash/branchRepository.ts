@@ -614,6 +614,29 @@ export async function addBranchEmployeeRemote(input: {
   return data as DbBranchEmployee;
 }
 
+export async function updateBranchEmployeeRemote(input: {
+  employeeId: string;
+  fullName: string;
+  phone?: string;
+  jobTitle?: string;
+}): Promise<DbBranchEmployee | null> {
+  const supabase = getSupabase();
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('branch_employees')
+    .update({
+      full_name: input.fullName.trim(),
+      phone: input.phone?.trim() || null,
+      job_title: input.jobTitle?.trim() || null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', input.employeeId)
+    .select('*')
+    .single();
+  if (error || !data) return null;
+  return data as DbBranchEmployee;
+}
+
 export async function removeBranchEmployeeRemote(employeeId: string): Promise<boolean> {
   const supabase = getSupabase();
   if (!supabase) return false;

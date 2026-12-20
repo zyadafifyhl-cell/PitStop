@@ -35,12 +35,15 @@ import { useMerchantOrderNotifier } from '@/components/merchant/OrderNotifier';
 import { MerchantNotificationsModal } from '@/components/merchant/MerchantNotificationsModal';
 import { BayScheduleBoard } from '@/components/owner/BayScheduleBoard';
 import { CapacitySettingsCard } from '@/components/owner/CapacitySettingsCard';
+import { WeeklyHoursEditor } from '@/components/owner/WeeklyHoursEditor';
 import { WalkInBookingModal } from '@/components/owner/wash/WalkInBookingModal';
 import { DetailingJobBoard } from '@/components/owner/pos/DetailingJobBoard';
 import { EndShiftModal } from '@/components/owner/pos/EndShiftModal';
 import { PeakHoursChart } from '@/components/owner/pos/PeakHoursChart';
 import { ShopCustomersPanel } from '@/components/owner/pos/ShopCustomersPanel';
-import { EmployeePayCard } from '@/components/owner/pos/EmployeePayCard';
+import { BranchEmployeesSection } from '@/components/owner/wash/BranchEmployeesSection';
+import { CompactProfileCard } from '@/components/account/CompactProfileCard';
+import { ShopProfileEditModal } from '@/components/owner/ShopProfileEditModal';
 import { StoreInventoryManager } from '@/components/store/owner/StoreInventoryManager';
 import { StoreOrdersPanel } from '@/components/store/owner/StoreOrdersPanel';
 import type { StoreOrderListFilter } from '@/lib/store/ownerFilters';
@@ -64,7 +67,6 @@ import {
   bookingStatusLabel,
   buildScheduledIso,
   formatServiceDurationValue,
-  normalizeTimeHm,
   shopTypeLabel,
   toDateYmd,
 } from '@/lib/booking/format';
@@ -95,7 +97,8 @@ import {
   type DelayReasonKey,
 } from '@/lib/booking/storage';
 import { DelayBookingModal } from '@/components/owner/DelayBookingModal';
-import { applyCapacityToWeeklyHours, isSlotFullError } from '@/lib/booking/bayCapacity';
+import { isSlotFullError } from '@/lib/booking/bayCapacity';
+import { normalizeWeeklyHoursRows, weeklyHoursAreValid } from '@/lib/booking/halfHourTimes';
 import { STORE_PRODUCTS_RELEASED } from '@/lib/features/releaseHold';
 import { buildSlotsForShopDate, defaultWeeklyHours } from '@/lib/booking/shopSchedule';
 import { mergeWashBranchIntoExtras } from '@/lib/booking/wash/washSync';
@@ -129,9 +132,7 @@ import {
   type WashBranchContext,
 } from '@/lib/booking/wash/washBranchStorage';
 import {
-  addBranchEmployeeRemote,
   listBranchEmployeesRemote,
-  removeBranchEmployeeRemote,
   resolveRemoteBranchId,
   updateBranchRemote,
 } from '@/lib/booking/wash/branchRepository';
@@ -144,7 +145,6 @@ import {
 } from '@/lib/booking/wash/branchManagerRepository';
 import { clearBranchManagerCache, filterOperationalBookingsForStaff } from '@/lib/booking/wash/bookingDispatch';
 import {
-  WASH_DAY_LABELS,
   type WashAnalyticsSnapshot,
   type WashBranch,
   type WashBranchState,
@@ -161,7 +161,6 @@ const webListScrollStyle =
     ? ({ overflowY: 'auto' as const, overflowX: 'hidden' as const } as const)
     : null;
 
-const EDITOR_DAY_ORDER: ShopDayHours['day'][] = [1, 2, 3, 4, 5, 6, 0];
 const DEFAULT_BRANCH_MAP_COORDS = { latitude: 30.0444, longitude: 31.2357 };
 
 type Props = {
@@ -333,6 +332,7 @@ export function WashOwnerPanel({ shop }: Props) {
   const [profileEmail, setProfileEmail] = useState('');
   const [moreInfo, setMoreInfo] = useState('');
   const [moreInfoAr, setMoreInfoAr] = useState('');
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [branchLatitude, setBranchLatitude] = useState<number | null>(null);
   const [branchLongitude, setBranchLongitude] = useState<number | null>(null);
   const [capturingGps, setCapturingGps] = useState(false);
@@ -340,8 +340,7 @@ export function WashOwnerPanel({ shop }: Props) {
   const [mapDraftLatitude, setMapDraftLatitude] = useState<number>(DEFAULT_BRANCH_MAP_COORDS.latitude);
   const [mapDraftLongitude, setMapDraftLongitude] = useState<number>(DEFAULT_BRANCH_MAP_COORDS.longitude);
 
-  const [weeklyHours, setWeeklyHours] = useState<ShopDayHours[]>([]);
-  const [selectedHoursDay, setSelectedHoursDay] = useState<ShopDayHours['day']>(1);
+  const [weeklyHours, setWeeklyHours] = useState<ShopDayHours[]>(defaultWeeklyHours());
   const [hoursSaving, setHoursSaving] = useState(false);
   const [shopStatus, setShopStatus] = useState<WashShopStatus>('open');
   const [vacationMode, setVacationMode] = useState<WashVacationMode>({ enabled: false });
@@ -371,10 +370,6 @@ export function WashOwnerPanel({ shop }: Props) {
 
   const [saveNotice, setSaveNotice] = useState<{ title: string; body: string } | null>(null);
   const [employees, setEmployees] = useState<DbBranchEmployee[]>([]);
-  const [newEmployeeName, setNewEmployeeName] = useState('');
-  const [newEmployeePhone, setNewEmployeePhone] = useState('');
-  const [newEmployeeJobTitle, setNewEmployeeJobTitle] = useState('');
-  const [employeeBusy, setEmployeeBusy] = useState(false);
   const [branchManager, setBranchManager] = useState<DbUser | null>(null);
   const [hasDedicatedBranchManager, setHasDedicatedBranchManager] = useState(false);
   const [hasAnyBranchManager, setHasAnyBranchManager] = useState(false);
@@ -719,19 +714,6 @@ export function WashOwnerPanel({ shop }: Props) {
   const displayLatitude = activeBranch?.latitude ?? branchLatitude;
   const displayLongitude = activeBranch?.longitude ?? branchLongitude;
 
-  const selectedDayRow = useMemo(() => {
-    const row = weeklyHours.find((r) => r.day === selectedHoursDay);
-    if (row) return row;
-    return (
-      defaultWeeklyHours().find((r) => r.day === selectedHoursDay) ?? {
-        day: selectedHoursDay,
-        closed: false,
-        openTime: '09:00',
-        closeTime: '23:00',
-      }
-    );
-  }, [weeklyHours, selectedHoursDay]);
-
   useEffect(() => {
     let cancelled = false;
     void fetchPeakAnalytics(shop.id, bookings).then((result) => {
@@ -947,21 +929,10 @@ export function WashOwnerPanel({ shop }: Props) {
     if (!activeBranch) return;
     setCapacitySaving(true);
     try {
-      const weeklyHours = applyCapacityToWeeklyHours(
-        activeBranch.weeklyHours?.length ? activeBranch.weeklyHours : defaultWeeklyHours(),
-        input.openingTime,
-        input.closingTime,
-      );
       const { branch } = await updateActiveWashBranch(
         shop,
         {
           totalBays: input.totalBays,
-          openingTime: input.openingTime,
-          closingTime: input.closingTime,
-          workOpenTime: input.openingTime,
-          workCloseTime: input.closingTime,
-          weeklyHours,
-          scheduleSavedAt: new Date().toISOString(),
         },
         branchCtx,
       );
@@ -971,55 +942,6 @@ export function WashOwnerPanel({ shop }: Props) {
       userAlert(t('capacity_invalid'));
     } finally {
       setCapacitySaving(false);
-    }
-  }
-
-  async function onAddEmployee() {
-    if (!activeBranch || !isUuid(activeBranch.id) || !shopStaff) return;
-    const name = newEmployeeName.trim();
-    if (!name) {
-      Alert.alert(t('wash_employee_invalid_title'), t('wash_employee_invalid_body'));
-      return;
-    }
-    setEmployeeBusy(true);
-    try {
-      const row = await addBranchEmployeeRemote({
-        shopId: shop.id,
-        branchId: activeBranch.id,
-        fullName: name,
-        phone: newEmployeePhone.trim() || undefined,
-        jobTitle: newEmployeeJobTitle.trim() || undefined,
-      });
-      if (!row) {
-        Alert.alert(t('wash_employee_save_fail_title'), t('wash_employee_save_fail_body'));
-        return;
-      }
-      setEmployees((prev) => [...prev, row].sort((a, b) => a.full_name.localeCompare(b.full_name)));
-      setNewEmployeeName('');
-      setNewEmployeePhone('');
-      setNewEmployeeJobTitle('');
-      showNotice(t('wash_employee_added_title'), t('wash_employee_added_body'));
-    } finally {
-      setEmployeeBusy(false);
-    }
-  }
-
-  async function onRemoveEmployee(employeeId: string) {
-    const confirmed = await userConfirm(t('wash_employee_remove_title'), t('wash_employee_remove_body'), {
-      confirmLabel: t('wash_employee_remove_confirm'),
-      cancelLabel: t('alert_cancel'),
-    });
-    if (!confirmed) return;
-    setEmployeeBusy(true);
-    try {
-      const ok = await removeBranchEmployeeRemote(employeeId);
-      if (ok) {
-        setEmployees((prev) => prev.filter((employee) => employee.id !== employeeId));
-      } else {
-        userAlert(t('wash_employee_save_fail_title'), t('wash_employee_save_fail_body'));
-      }
-    } finally {
-      setEmployeeBusy(false);
     }
   }
 
@@ -1119,7 +1041,7 @@ export function WashOwnerPanel({ shop }: Props) {
   async function onSaveProfile() {
     if (!profileName.trim() || !profileAddress.trim() || !profilePhone.trim()) {
       Alert.alert(t('wash_profile_invalid_title'), t('wash_profile_invalid_body'));
-      return;
+      return false;
     }
     const { branch } = await updateActiveWashBranch(shop, {
       profileName: profileName.trim(),
@@ -1134,6 +1056,7 @@ export function WashOwnerPanel({ shop }: Props) {
     }, branchCtx);
     syncBranchForms(branch);
     showNotice(t('wash_profile_saved_title'), t('wash_profile_saved_body'));
+    return true;
   }
 
   function showImagePersistError(error: unknown) {
@@ -1400,33 +1323,12 @@ export function WashOwnerPanel({ shop }: Props) {
     syncBranchForms(branch);
   }
 
-  function updateDayHours(day: ShopDayHours['day'], patch: Partial<ShopDayHours>) {
-    setWeeklyHours((rows) => {
-      const base = rows.length ? rows : defaultWeeklyHours();
-      const exists = base.some((row) => row.day === day);
-      if (!exists) {
-        return [...base, { day, closed: false, openTime: '09:00', closeTime: '23:00', ...patch }];
-      }
-      return base.map((row) => (row.day === day ? { ...row, ...patch } : row));
-    });
-  }
-
   async function onSaveWeeklyHours() {
     if (hoursSaving) return;
-    const nextHours = weeklyHours.map((row) => {
-      if (row.closed) return row;
-      return {
-        ...row,
-        openTime: normalizeTimeHm(row.openTime ?? '') ?? row.openTime,
-        closeTime: normalizeTimeHm(row.closeTime ?? '') ?? row.closeTime,
-      };
-    });
-    for (const row of nextHours) {
-      if (row.closed) continue;
-      if (!normalizeTimeHm(row.openTime ?? '') || !normalizeTimeHm(row.closeTime ?? '')) {
-        userAlert(t('wash_hours_invalid_title'), t('wash_hours_invalid_body'));
-        return;
-      }
+    const nextHours = normalizeWeeklyHoursRows(weeklyHours);
+    if (!weeklyHoursAreValid(nextHours)) {
+      userAlert(t('wash_hours_invalid_title'), t('wash_hours_invalid_body'));
+      return;
     }
     setHoursSaving(true);
     try {
@@ -1817,7 +1719,6 @@ export function WashOwnerPanel({ shop }: Props) {
             ? { label: t('owner_status_in_progress'), fg: theme.success, bg: theme.successSoft }
             : { label: bookingStatusLabel(booking.status, locale), fg: theme.textMuted, bg: theme.cardHover };
     const busy = lifecycleBusyId === booking.id;
-    const plate = booking.carPlate?.trim();
     const isActiveJob =
       booking.status === 'confirmed' || booking.status === 'in_progress' || booking.status === 'pending';
     const expectedEndMs = booking.expectedCompletionAt ? new Date(booking.expectedCompletionAt).getTime() : NaN;
@@ -1858,16 +1759,9 @@ export function WashOwnerPanel({ shop }: Props) {
           <Text style={[styles.compactName, { color: theme.text }]} numberOfLines={1}>
             {booking.customerName || formatPhoneDisplay(booking.customerPhone)}
           </Text>
-          <View style={[styles.compactMetaRow, isRTL && styles.bookingTopRowRtl]}>
-            <Text style={[styles.compactMeta, { color: theme.text }]} numberOfLines={1}>
-              {formatVehicleLine(booking)}
-            </Text>
-            <View style={[styles.platePill, { borderColor: theme.border, backgroundColor: theme.bg }]}>
-              <Text style={[styles.plateText, { color: plate ? theme.text : theme.textDim }]}>
-                {plate || t('owner_plate_missing')}
-              </Text>
-            </View>
-          </View>
+          <Text style={[styles.compactMeta, { color: theme.text }]} numberOfLines={1}>
+            {formatVehicleLine(booking)}
+          </Text>
           <Text style={[styles.compactMeta, { color: theme.textMuted }]} numberOfLines={2}>
             {serviceSummary}
           </Text>
@@ -2138,71 +2032,7 @@ export function WashOwnerPanel({ shop }: Props) {
 
   const weeklyHoursCard = (
     <OwnerSectionCard theme={theme} title={t('wash_hours_title')} subtitle={t('wash_hours_lead')}>
-      <Text style={[styles.inlineSectionTitle, { color: theme.text }]}>{t('wash_hours_pick_day')}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-        {EDITOR_DAY_ORDER.map((day) => (
-          <Pressable
-            key={day}
-            onPress={() => setSelectedHoursDay(day)}
-            style={[
-              styles.filterChip,
-              {
-                backgroundColor: selectedHoursDay === day ? theme.accent : theme.bgElevated,
-                borderColor: selectedHoursDay === day ? theme.accent : theme.border,
-              },
-            ]}>
-            <Text style={{ color: selectedHoursDay === day ? theme.onAccent : theme.text, fontWeight: '800', fontSize: 12 }}>
-              {WASH_DAY_LABELS[day][locale === 'ar' ? 'ar' : 'en']}
-            </Text>
-          </Pressable>
-        ))}
-      </ScrollView>
-
-      <View style={[styles.dayRow, { borderColor: theme.border }]}>
-        <Text style={[styles.dayName, { color: theme.text }]}>
-          {WASH_DAY_LABELS[selectedDayRow.day][locale === 'ar' ? 'ar' : 'en']}
-        </Text>
-        <View style={[styles.dayToggleRow, styles.actions]}>
-          <Pressable
-            onPress={() => updateDayHours(selectedDayRow.day, { closed: false })}
-            style={[
-              styles.chipBtn,
-              styles.dayToggleBtn,
-              {
-                backgroundColor: !selectedDayRow.closed ? theme.accent : theme.bgElevated,
-                borderColor: !selectedDayRow.closed ? theme.accent : theme.border,
-              },
-            ]}>
-            <Text
-              style={[
-                styles.chipBtnText,
-                { color: !selectedDayRow.closed ? theme.onAccent : theme.text },
-              ]}>
-              {t('wash_hours_open')}
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => updateDayHours(selectedDayRow.day, { closed: true })}
-            style={[
-              styles.chipBtn,
-              styles.dayToggleBtn,
-              {
-                backgroundColor: selectedDayRow.closed ? theme.danger : theme.bgElevated,
-                borderColor: selectedDayRow.closed ? theme.danger : theme.border,
-              },
-            ]}>
-            <Text style={[styles.chipBtnText, { color: selectedDayRow.closed ? '#fff' : theme.text }]}>
-              {t('wash_hours_closed')}
-            </Text>
-          </Pressable>
-        </View>
-        {!selectedDayRow.closed ? (
-          <>
-            <TextInput placeholder={t('wash_hours_open_time')} placeholderTextColor={theme.textDim} value={selectedDayRow.openTime ?? ''} onChangeText={(v) => updateDayHours(selectedDayRow.day, { openTime: v })} style={fieldStyle} />
-            <TextInput placeholder={t('wash_hours_close_time')} placeholderTextColor={theme.textDim} value={selectedDayRow.closeTime ?? ''} onChangeText={(v) => updateDayHours(selectedDayRow.day, { closeTime: v })} style={fieldStyle} />
-          </>
-        ) : null}
-      </View>
+      <WeeklyHoursEditor hours={weeklyHours} onChange={setWeeklyHours} />
       <Pressable
         disabled={hoursSaving}
         onPress={() => {
@@ -2466,6 +2296,8 @@ export function WashOwnerPanel({ shop }: Props) {
                       setCrmRefreshKey((current) => current + 1);
                       setJobBoardRefreshKey((current) => current + 1);
                     }}
+                    onRescheduleBooking={openReschedule}
+                    onCancelBooking={onCancelActiveBooking}
                   />
                 ) : null}
                 {isDetailingShopType(shop.type) ? (
@@ -2526,48 +2358,65 @@ export function WashOwnerPanel({ shop }: Props) {
 
         {group === 'account' && (
           <>
-            {/* Profile */}
-            <OwnerSectionCard theme={theme} title={t('wash_profile_title')} subtitle={t('wash_profile_lead')}>
-              <TextInput placeholder={t('wash_profile_name_placeholder')} placeholderTextColor={theme.textDim} value={profileName} onChangeText={setProfileName} style={fieldStyle} />
-              <TextInput placeholder={t('wash_profile_name_ar_placeholder')} placeholderTextColor={theme.textDim} value={profileNameAr} onChangeText={setProfileNameAr} style={fieldStyle} />
-              <TextInput placeholder={t('wash_profile_phone_placeholder')} placeholderTextColor={theme.textDim} keyboardType="phone-pad" value={profilePhone} onChangeText={setProfilePhone} style={fieldStyle} />
-              <TextInput placeholder={t('wash_profile_email_placeholder')} placeholderTextColor={theme.textDim} keyboardType="email-address" autoCapitalize="none" value={profileEmail} onChangeText={setProfileEmail} style={fieldStyle} />
-              <TextInput placeholder={t('wash_profile_address_placeholder')} placeholderTextColor={theme.textDim} value={profileAddress} onChangeText={setProfileAddress} style={fieldStyle} />
-              <TextInput placeholder={t('wash_profile_address_ar_placeholder')} placeholderTextColor={theme.textDim} value={profileAddressAr} onChangeText={setProfileAddressAr} style={fieldStyle} />
-              <TextInput placeholder={t('wash_profile_more_info_placeholder')} placeholderTextColor={theme.textDim} value={moreInfo} onChangeText={setMoreInfo} multiline style={[fieldStyle, styles.noteInput]} />
-              <TextInput placeholder={t('wash_profile_more_info_ar_placeholder')} placeholderTextColor={theme.textDim} value={moreInfoAr} onChangeText={setMoreInfoAr} multiline style={[fieldStyle, styles.noteInput]} />
-              <Pressable
-                onPress={onCaptureBranchGps}
-                disabled={capturingGps}
-                style={[styles.secondaryBtn, { borderColor: theme.accent, opacity: capturingGps ? 0.65 : 1 }]}>
-                <Text style={[styles.secondaryBtnText, { color: theme.accent }]}>
-                  {capturingGps ? t('wash_branch_gps_capturing') : t('wash_branch_gps_button')}
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={openBranchMapPicker}
-                disabled={capturingGps}
-                style={[styles.secondaryBtn, { borderColor: theme.border, opacity: capturingGps ? 0.65 : 1 }]}>
-                <Text style={[styles.secondaryBtnText, { color: theme.text }]}>{t('wash_branch_gps_pick_on_map')}</Text>
-              </Pressable>
-              {displayLatitude != null && displayLongitude != null ? (
-                <View style={[styles.gpsCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
-                  <Text style={[styles.gpsCardLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
-                    {t('wash_branch_gps_coords_label')}
-                  </Text>
-                  <Text style={[styles.gpsCardValue, { color: theme.text }, isRTL && styles.textRtl]}>
-                    {t('wash_branch_gps_coords')
-                      .replace('{lat}', displayLatitude.toFixed(5))
-                      .replace('{lng}', displayLongitude.toFixed(5))}
-                  </Text>
-                </View>
-              ) : (
-                <Text style={[styles.emptyHint, { color: theme.textDim }, isRTL && styles.textRtl]}>{t('wash_branch_gps_empty')}</Text>
-              )}
-              <Pressable onPress={onSaveProfile} style={[styles.primaryBtn, { backgroundColor: theme.accent, marginTop: 12 }]}>
-                <Text style={[styles.primaryBtnText, { color: theme.onAccent }]}>{t('wash_profile_save')}</Text>
-              </Pressable>
-            </OwnerSectionCard>
+            <CompactProfileCard
+              name={shopName}
+              subtitle={[profilePhone, profileEmail].filter(Boolean).join(' · ') || t('wash_profile_lead')}
+              editLabel={t('settings_edit_profile')}
+              onEdit={() => setProfileEditOpen(true)}
+            />
+            <ShopProfileEditModal
+              visible={profileEditOpen}
+              title={t('settings_edit_profile_title')}
+              saveLabel={t('wash_profile_save')}
+              onClose={() => setProfileEditOpen(false)}
+              onSave={() => {
+                void onSaveProfile().then((ok) => {
+                  if (ok) setProfileEditOpen(false);
+                });
+              }}
+              fields={[
+                { key: 'name', label: t('wash_profile_name_placeholder'), value: profileName, onChangeText: setProfileName },
+                { key: 'nameAr', label: t('wash_profile_name_ar_placeholder'), value: profileNameAr, onChangeText: setProfileNameAr },
+                { key: 'phone', label: t('wash_profile_phone_placeholder'), value: profilePhone, onChangeText: setProfilePhone, keyboardType: 'phone-pad' },
+                { key: 'email', label: t('wash_profile_email_placeholder'), value: profileEmail, onChangeText: setProfileEmail, keyboardType: 'email-address', autoCapitalize: 'none' },
+                { key: 'address', label: t('wash_profile_address_placeholder'), value: profileAddress, onChangeText: setProfileAddress },
+                { key: 'addressAr', label: t('wash_profile_address_ar_placeholder'), value: profileAddressAr, onChangeText: setProfileAddressAr },
+                { key: 'moreInfo', label: t('wash_profile_more_info_placeholder'), value: moreInfo, onChangeText: setMoreInfo, multiline: true },
+                { key: 'moreInfoAr', label: t('wash_profile_more_info_ar_placeholder'), value: moreInfoAr, onChangeText: setMoreInfoAr, multiline: true },
+              ]}
+              extra={
+                <>
+                  <Pressable
+                    onPress={onCaptureBranchGps}
+                    disabled={capturingGps}
+                    style={[styles.secondaryBtn, { borderColor: theme.accent, opacity: capturingGps ? 0.65 : 1 }]}>
+                    <Text style={[styles.secondaryBtnText, { color: theme.accent }]}>
+                      {capturingGps ? t('wash_branch_gps_capturing') : t('wash_branch_gps_button')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={openBranchMapPicker}
+                    disabled={capturingGps}
+                    style={[styles.secondaryBtn, { borderColor: theme.border, opacity: capturingGps ? 0.65 : 1 }]}>
+                    <Text style={[styles.secondaryBtnText, { color: theme.text }]}>{t('wash_branch_gps_pick_on_map')}</Text>
+                  </Pressable>
+                  {displayLatitude != null && displayLongitude != null ? (
+                    <View style={[styles.gpsCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
+                      <Text style={[styles.gpsCardLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
+                        {t('wash_branch_gps_coords_label')}
+                      </Text>
+                      <Text style={[styles.gpsCardValue, { color: theme.text }, isRTL && styles.textRtl]}>
+                        {t('wash_branch_gps_coords')
+                          .replace('{lat}', displayLatitude.toFixed(5))
+                          .replace('{lng}', displayLongitude.toFixed(5))}
+                      </Text>
+                    </View>
+                  ) : (
+                    <Text style={[styles.emptyHint, { color: theme.textDim }, isRTL && styles.textRtl]}>{t('wash_branch_gps_empty')}</Text>
+                  )}
+                </>
+              }
+            />
 
             {/* Gallery */}
             <OwnerSectionCard theme={theme} title={t('wash_gallery_title')} subtitle={t('wash_gallery_lead')}>
@@ -2727,97 +2576,13 @@ export function WashOwnerPanel({ shop }: Props) {
             {/* Branch employees */}
             {activeBranch && isUuid(activeBranch.id) ? (
               <PremiumFeatureGate shopId={shop.id} hint={t('premium_feature_staff')}>
-              <OwnerSectionCard
-                theme={theme}
-                title={t('wash_employees_title')}
-                subtitle={t('wash_employees_lead')}>
-                {branchMetaLoading ? (
-                  <View style={styles.inlineLoadingRow}>
-                    <ActivityIndicator size="small" color={theme.accent} />
-                    <Text style={[styles.inlineLoadingText, { color: theme.textMuted }]}>
-                      {t('wash_employees_title')}...
-                    </Text>
-                  </View>
-                ) : null}
-                <Text style={[styles.meta, { color: theme.textMuted, marginBottom: 4 }]}>
-                  {t('wash_employee_name_placeholder')}
-                </Text>
-                <TextInput
-                  placeholder={t('wash_employee_name_placeholder')}
-                  placeholderTextColor={theme.textDim}
-                  autoComplete="off"
-                  importantForAutofill="no"
-                  value={newEmployeeName}
-                  onChangeText={setNewEmployeeName}
-                  style={fieldStyle}
+                <BranchEmployeesSection
+                  shopId={shop.id}
+                  branchId={activeBranch.id}
+                  employees={employees}
+                  loading={branchMetaLoading}
+                  onEmployeesChange={setEmployees}
                 />
-                <Text style={[styles.meta, { color: theme.textMuted, marginBottom: 4, marginTop: 8 }]}>
-                  {t('wash_employee_phone_placeholder')}
-                </Text>
-                <TextInput
-                  placeholder={t('wash_employee_phone_placeholder')}
-                  placeholderTextColor={theme.textDim}
-                  keyboardType="phone-pad"
-                  autoComplete="off"
-                  importantForAutofill="no"
-                  value={newEmployeePhone}
-                  onChangeText={setNewEmployeePhone}
-                  style={fieldStyle}
-                />
-                <Text style={[styles.meta, { color: theme.textMuted, marginBottom: 4, marginTop: 8 }]}>
-                  {t('wash_employee_job_placeholder')}
-                </Text>
-                <TextInput
-                  placeholder={t('wash_employee_job_placeholder')}
-                  placeholderTextColor={theme.textDim}
-                  autoComplete="off"
-                  importantForAutofill="no"
-                  value={newEmployeeJobTitle}
-                  onChangeText={setNewEmployeeJobTitle}
-                  style={fieldStyle}
-                />
-                <Pressable
-                  onPress={onAddEmployee}
-                  disabled={employeeBusy}
-                  style={[styles.primaryBtn, { backgroundColor: theme.accent, opacity: employeeBusy ? 0.65 : 1 }]}>
-                  <Text style={[styles.primaryBtnText, { color: theme.onAccent }]}>{t('wash_employee_add')}</Text>
-                </Pressable>
-                {employees.length === 0 ? (
-                  <Text style={[styles.emptyHint, { color: theme.textMuted }]}>{t('wash_employees_empty')}</Text>
-                ) : (
-                  employees.map((employee) => (
-                    <View
-                      key={employee.id}
-                      style={[styles.serviceRow, styles.employeeCardRow, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
-                      <View style={styles.employeeMetaCol}>
-                        <Text style={[styles.metaStrong, { color: theme.text }]}>{employee.full_name}</Text>
-                        {employee.job_title ? (
-                          <Text style={[styles.meta, { color: theme.textMuted }]}>{employee.job_title}</Text>
-                        ) : null}
-                        {employee.phone ? (
-                          <Text style={[styles.meta, { color: theme.textMuted }]}>{employee.phone}</Text>
-                        ) : null}
-                        <EmployeePayCard shopId={shop.id} employee={employee} disabled={employeeBusy} />
-                      </View>
-                      <Pressable
-                        onPress={() => void onRemoveEmployee(employee.id)}
-                        disabled={employeeBusy}
-                        accessibilityRole="button"
-                        accessibilityLabel={t('wash_employee_remove')}
-                        style={[
-                          styles.employeeRemoveBtn,
-                          {
-                            backgroundColor: theme.dangerSoft,
-                            borderColor: theme.border,
-                            opacity: employeeBusy ? 0.7 : 1,
-                          },
-                        ]}>
-                        <FontAwesome name="trash-o" size={14} color={theme.danger} />
-                      </Pressable>
-                    </View>
-                  ))
-                )}
-              </OwnerSectionCard>
               </PremiumFeatureGate>
             ) : null}
 
@@ -3469,8 +3234,6 @@ const styles = StyleSheet.create({
   compactName: { fontSize: 15, fontWeight: '800' },
   compactMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   compactMeta: { fontSize: 13, lineHeight: 18, flexShrink: 1 },
-  platePill: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1 },
-  plateText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.5 },
   compactActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 10 },
   compactActionsSpacer: { flex: 1 },
   compactBtn: {
@@ -3620,25 +3383,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modalBtnPrimaryText: { fontSize: 15, fontWeight: '800' },
-  employeeCardRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: 10,
-  },
-  employeeMetaCol: {
-    flex: 1,
-    alignItems: 'flex-start',
-    justifyContent: 'center',
-  },
-  employeeRemoveBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   branchOption: {
     borderWidth: 1,
     borderRadius: 12,

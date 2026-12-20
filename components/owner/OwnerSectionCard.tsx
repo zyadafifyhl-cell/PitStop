@@ -62,6 +62,6 @@ const styles = StyleSheet.create({
   title: { fontSize: 17, fontWeight: '700' },
   titleFill: { flex: 1 },
   titleBeside: { flex: 1 },
-  headerExtra: { width: 168, flexGrow: 0, flexShrink: 0 },
+  headerExtra: { minWidth: 168, flexGrow: 0, flexShrink: 0 },
   subtitle: { fontSize: 13, lineHeight: 19, marginBottom: 12 },
 });

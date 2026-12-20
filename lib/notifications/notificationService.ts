@@ -18,6 +18,7 @@ import { isWashShopType } from '@/lib/booking/wash/types';
 import { formatEgp } from '@/lib/booking/reporting';
 import { sendShopPushForStoreOrder } from '@/lib/push/shopPush';
 import type { ShopStaffUser } from '@/lib/shop/shopStaffUser';
+import { toTitleCaseLabel } from '@/lib/text/titleCaseLabel';
 import { getSupabase } from '@/lib/supabase/client';
 import { userAlert } from '@/lib/ui/userAlert';
 
@@ -58,8 +59,8 @@ export function mapBookingRowFromRemote(row: BookingRow): Booking {
     shopType: row.shop_type,
     customerId: row.customer_id ?? undefined,
     customerPhone: row.customer_phone ?? '',
-    customerName: row.customer_name ?? undefined,
-    carType: row.car_type,
+    customerName: row.customer_name ? toTitleCaseLabel(row.customer_name) : undefined,
+    carType: toTitleCaseLabel(row.car_type),
     carColor: row.car_color ?? '',
     serviceId: row.service_id ?? undefined,
     serviceName: row.service_name ?? undefined,

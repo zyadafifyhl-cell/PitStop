@@ -1,3 +1,4 @@
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -64,7 +65,10 @@ export function ShopCustomersPanel({ shopId, refreshKey }: Props) {
               <Text style={[styles.name, { color: theme.text }]}>{customer.fullName || customer.phone}</Text>
               <Text style={[styles.meta, { color: theme.textMuted }]}>
                 {customer.phone}
-                {customer.licensePlate ? ` · ${customer.licensePlate}` : ''}
+                {customer.carType &&
+                !['sedan', 'suv', 'truck', 'hatchback', 'coupe', 'van', 'other'].includes(customer.carType)
+                  ? ` · ${customer.carType}`
+                  : ''}
               </Text>
               <Text style={[styles.meta, { color: theme.textMuted }]}>
                 {t('pos_crm_visits').replace('{count}', String(customer.totalVisits))}
@@ -76,8 +80,25 @@ export function ShopCustomersPanel({ shopId, refreshKey }: Props) {
           ))}
         </ScrollView>
       )}
-      <Pressable onPress={() => void load()} style={[styles.refresh, { borderColor: theme.border }]}>
-        <Text style={[styles.refreshText, { color: theme.text }]}>{t('pos_crm_refresh')}</Text>
+      <Pressable
+        onPress={() => void load()}
+        disabled={loading}
+        accessibilityRole="button"
+        accessibilityLabel={t('pos_crm_refresh')}
+        style={({ pressed, hovered }) => [
+          styles.refresh,
+          isRTL && styles.refreshRtl,
+          {
+            backgroundColor: pressed || hovered ? theme.accentHover : theme.accent,
+            opacity: loading ? 0.7 : 1,
+          },
+        ]}>
+        {loading ? (
+          <ActivityIndicator color={theme.onAccent} size="small" />
+        ) : (
+          <FontAwesome name="refresh" size={13} color={theme.onAccent} />
+        )}
+        <Text style={[styles.refreshText, { color: theme.onAccent }]}>{t('pos_crm_refresh')}</Text>
       </Pressable>
     </OwnerSectionCard>
   );
@@ -96,6 +117,15 @@ const styles = StyleSheet.create({
   row: { borderWidth: 1, borderRadius: 12, padding: 10, marginBottom: 6 },
   name: { fontSize: 15, fontWeight: '800' },
   meta: { fontSize: 12, fontWeight: '600', marginTop: 2 },
-  refresh: { borderWidth: 1, borderRadius: 12, alignItems: 'center', paddingVertical: 10, marginTop: 4 },
-  refreshText: { fontSize: 13, fontWeight: '700' },
+  refresh: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 10,
+    paddingVertical: 10,
+    marginTop: 8,
+  },
+  refreshRtl: { flexDirection: 'row-reverse' },
+  refreshText: { fontSize: 13, fontWeight: '800' },
 });

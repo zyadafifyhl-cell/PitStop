@@ -265,11 +265,7 @@ export async function saveShopCapacity(input: {
   weeklyHours?: ShopDayHours[];
 }): Promise<ShopExtras> {
   const totalBays = clampTotalBays(input.totalBays);
-  const weeklyHours = applyCapacityToWeeklyHours(
-    input.weeklyHours,
-    input.openingTime,
-    input.closingTime,
-  );
+  const weeklyHours = input.weeklyHours?.length ? input.weeklyHours : [];
 
   let branchId = input.branchId?.trim() || undefined;
   if (branchId && !isUuid(branchId)) {

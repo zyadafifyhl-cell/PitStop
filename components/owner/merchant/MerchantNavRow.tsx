@@ -12,6 +12,7 @@ type Props = {
   onPress: () => void;
   showDivider?: boolean;
   destructive?: boolean;
+  icon?: React.ComponentProps<typeof FontAwesome>['name'];
 };
 
 export function MerchantNavRow({
@@ -21,6 +22,7 @@ export function MerchantNavRow({
   onPress,
   showDivider = true,
   destructive = false,
+  icon,
 }: Props) {
   const { isRTL } = useI18n();
   const chevron = isRTL ? 'chevron-left' : 'chevron-right';
@@ -32,16 +34,22 @@ export function MerchantNavRow({
       onPress={onPress}
       style={({ pressed }) => [
         styles.row,
-        showDivider ? { borderBottomColor: theme.border, borderBottomWidth: 1 } : null,
+        isRTL && styles.rowRtl,
+        showDivider ? { borderBottomColor: theme.border, borderBottomWidth: StyleSheet.hairlineWidth } : null,
         pressed ? styles.pressed : null,
       ]}>
+      {icon ? (
+        <View style={[styles.iconWrap, { backgroundColor: destructive ? theme.dangerSoft : theme.accentSoft }]}>
+          <FontAwesome name={icon} size={13} color={destructive ? theme.danger : theme.accent} />
+        </View>
+      ) : null}
       <View style={styles.textWrap}>
         <Text style={[styles.label, { color: labelColor }, isRTL && styles.textRtl]}>{label}</Text>
         {subtitle ? (
           <Text style={[styles.subtitle, { color: subtitleColor }, isRTL && styles.textRtl]}>{subtitle}</Text>
         ) : null}
       </View>
-      <FontAwesome name={chevron} size={14} color={destructive ? theme.danger : theme.textDim} />
+      <FontAwesome name={chevron} size={12} color={destructive ? theme.danger : theme.textDim} />
     </Pressable>
   );
 }
@@ -51,12 +59,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 14,
-    gap: 12,
+    minHeight: 46,
+    paddingVertical: 8,
+    gap: 10,
   },
+  rowRtl: { flexDirection: 'row-reverse' },
   pressed: { opacity: 0.88 },
+  iconWrap: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   textWrap: { flex: 1 },
   textRtl: { textAlign: 'right' },
-  label: { fontSize: 15, fontWeight: '700' },
-  subtitle: { fontSize: 13, lineHeight: 18, marginTop: 3 },
+  label: { fontSize: 14, fontWeight: '700' },
+  subtitle: { fontSize: 12, lineHeight: 16, marginTop: 1 },
 });

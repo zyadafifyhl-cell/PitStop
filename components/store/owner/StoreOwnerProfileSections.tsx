@@ -1,8 +1,10 @@
 import { Image } from 'expo-image';
-import React from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { CompactProfileCard } from '@/components/account/CompactProfileCard';
 import { OwnerSectionCard } from '@/components/owner/OwnerSectionCard';
+import { ShopProfileEditModal } from '@/components/owner/ShopProfileEditModal';
 import { useI18n } from '@/context/I18nContext';
 import type { AppThemeTokens } from '@/constants/Theme';
 
@@ -27,7 +29,7 @@ type Props = {
   onChangeProfileAddressAr: (value: string) => void;
   onChangeMoreInfo: (value: string) => void;
   onChangeMoreInfoAr: (value: string) => void;
-  onSaveProfile: () => void;
+  onSaveProfile: () => void | Promise<boolean | void>;
   onAddImage: () => void;
   onRemoveImage: (url: string) => void;
   mapPinBusy?: boolean;
@@ -37,7 +39,6 @@ type Props = {
 
 export function StoreOwnerProfileSections({
   theme,
-  fieldStyle,
   profileName,
   profileNameAr,
   profilePhone,
@@ -63,101 +64,65 @@ export function StoreOwnerProfileSections({
   mapPinCoords,
   onSetMapPin,
 }: Props) {
-  const { t, tp } = useI18n();
+  const { t, tp, locale } = useI18n();
+  const [editOpen, setEditOpen] = useState(false);
+  const displayName = locale === 'ar' ? profileNameAr || profileName : profileName;
 
   return (
     <>
-      <OwnerSectionCard theme={theme} title={t('shop_manage_profile_title')} subtitle={t('store_owner_profile_lead')}>
-        <TextInput
-          placeholder={t('shop_manage_profile_name_placeholder')}
-          placeholderTextColor={theme.textDim}
-          value={profileName}
-          onChangeText={onChangeProfileName}
-          style={fieldStyle}
-        />
-        <TextInput
-          placeholder={t('shop_manage_profile_name_ar_placeholder')}
-          placeholderTextColor={theme.textDim}
-          value={profileNameAr}
-          onChangeText={onChangeProfileNameAr}
-          style={fieldStyle}
-        />
-        <TextInput
-          placeholder={t('shop_manage_profile_phone_placeholder')}
-          placeholderTextColor={theme.textDim}
-          keyboardType="phone-pad"
-          value={profilePhone}
-          onChangeText={onChangeProfilePhone}
-          style={fieldStyle}
-        />
-        <TextInput
-          placeholder={t('shop_manage_profile_email_placeholder')}
-          placeholderTextColor={theme.textDim}
-          keyboardType="email-address"
-          autoCapitalize="none"
-          value={profileEmail}
-          onChangeText={onChangeProfileEmail}
-          style={fieldStyle}
-        />
-        <TextInput
-          placeholder={t('shop_manage_profile_address_placeholder')}
-          placeholderTextColor={theme.textDim}
-          value={profileAddress}
-          onChangeText={onChangeProfileAddress}
-          style={fieldStyle}
-        />
-        <TextInput
-          placeholder={t('shop_manage_profile_address_ar_placeholder')}
-          placeholderTextColor={theme.textDim}
-          value={profileAddressAr}
-          onChangeText={onChangeProfileAddressAr}
-          style={fieldStyle}
-        />
-        {onSetMapPin ? (
-          <>
-            <Text style={[styles.inlineTitle, { color: theme.text }]}>{t('store_map_pin_title')}</Text>
-            <Text style={[styles.emptyHint, { color: theme.textMuted, marginTop: 0, marginBottom: 8 }]}>
-              {t('store_map_pin_lead')}
-            </Text>
-            {mapPinCoords ? (
-              <Text style={[styles.emptyHint, { color: theme.accent, marginTop: 0, marginBottom: 8 }]}>
-                {tp('store_map_pin_coords', {
-                  lat: mapPinCoords.latitude.toFixed(5),
-                  lng: mapPinCoords.longitude.toFixed(5),
-                })}
+      <CompactProfileCard
+        name={displayName}
+        subtitle={[profilePhone, profileEmail].filter(Boolean).join(' · ') || t('store_owner_profile_lead')}
+        editLabel={t('settings_edit_profile')}
+        onEdit={() => setEditOpen(true)}
+      />
+      <ShopProfileEditModal
+        visible={editOpen}
+        title={t('settings_edit_profile_title')}
+        saveLabel={t('shop_manage_save_profile')}
+        onClose={() => setEditOpen(false)}
+        onSave={() => {
+          void Promise.resolve(onSaveProfile()).then((ok) => {
+            if (ok !== false) setEditOpen(false);
+          });
+        }}
+        fields={[
+          { key: 'name', label: t('shop_manage_profile_name_placeholder'), value: profileName, onChangeText: onChangeProfileName },
+          { key: 'nameAr', label: t('shop_manage_profile_name_ar_placeholder'), value: profileNameAr, onChangeText: onChangeProfileNameAr },
+          { key: 'phone', label: t('shop_manage_profile_phone_placeholder'), value: profilePhone, onChangeText: onChangeProfilePhone, keyboardType: 'phone-pad' },
+          { key: 'email', label: t('shop_manage_profile_email_placeholder'), value: profileEmail, onChangeText: onChangeProfileEmail, keyboardType: 'email-address', autoCapitalize: 'none' },
+          { key: 'address', label: t('shop_manage_profile_address_placeholder'), value: profileAddress, onChangeText: onChangeProfileAddress },
+          { key: 'addressAr', label: t('shop_manage_profile_address_ar_placeholder'), value: profileAddressAr, onChangeText: onChangeProfileAddressAr },
+          { key: 'moreInfo', label: t('shop_manage_more_info_placeholder'), value: moreInfo, onChangeText: onChangeMoreInfo, multiline: true },
+          { key: 'moreInfoAr', label: t('shop_manage_more_info_ar_placeholder'), value: moreInfoAr, onChangeText: onChangeMoreInfoAr, multiline: true },
+        ]}
+        extra={
+          onSetMapPin ? (
+            <>
+              <Text style={[styles.inlineTitle, { color: theme.text }]}>{t('store_map_pin_title')}</Text>
+              <Text style={[styles.emptyHint, { color: theme.textMuted, marginTop: 0, marginBottom: 8 }]}>
+                {t('store_map_pin_lead')}
               </Text>
-            ) : null}
-            <Pressable
-              onPress={onSetMapPin}
-              disabled={mapPinBusy}
-              style={[styles.secondaryBtn, { borderColor: theme.border, opacity: mapPinBusy ? 0.65 : 1 }]}>
-              <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
-                {mapPinBusy ? t('store_map_pin_capturing') : t('store_map_pin_button')}
-              </Text>
-            </Pressable>
-          </>
-        ) : null}
-        <Text style={[styles.inlineTitle, { color: theme.text }]}>{t('shop_manage_more_info_title')}</Text>
-        <TextInput
-          placeholder={t('shop_manage_more_info_placeholder')}
-          placeholderTextColor={theme.textDim}
-          value={moreInfo}
-          onChangeText={onChangeMoreInfo}
-          multiline
-          style={[fieldStyle, styles.noteInput]}
-        />
-        <TextInput
-          placeholder={t('shop_manage_more_info_ar_placeholder')}
-          placeholderTextColor={theme.textDim}
-          value={moreInfoAr}
-          onChangeText={onChangeMoreInfoAr}
-          multiline
-          style={[fieldStyle, styles.noteInput]}
-        />
-        <Pressable onPress={onSaveProfile} style={[styles.primaryBtn, { backgroundColor: theme.accent }]}>
-          <Text style={[styles.primaryBtnText, { color: theme.onAccent }]}>{t('shop_manage_save_profile')}</Text>
-        </Pressable>
-      </OwnerSectionCard>
+              {mapPinCoords ? (
+                <Text style={[styles.emptyHint, { color: theme.accent, marginTop: 0, marginBottom: 8 }]}>
+                  {tp('store_map_pin_coords', {
+                    lat: mapPinCoords.latitude.toFixed(5),
+                    lng: mapPinCoords.longitude.toFixed(5),
+                  })}
+                </Text>
+              ) : null}
+              <Pressable
+                onPress={onSetMapPin}
+                disabled={mapPinBusy}
+                style={[styles.secondaryBtn, { borderColor: theme.border, opacity: mapPinBusy ? 0.65 : 1 }]}>
+                <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
+                  {mapPinBusy ? t('store_map_pin_capturing') : t('store_map_pin_button')}
+                </Text>
+              </Pressable>
+            </>
+          ) : null
+        }
+      />
 
       <OwnerSectionCard theme={theme} title={t('shop_profile_album')} subtitle={t('shop_manage_image_label')}>
         <Pressable
@@ -188,10 +153,7 @@ export function StoreOwnerProfileSections({
 }
 
 const styles = StyleSheet.create({
-  inlineTitle: { fontSize: 14, fontWeight: '800', marginTop: 14, marginBottom: 8 },
-  noteInput: { minHeight: 88, textAlignVertical: 'top' },
-  primaryBtn: { marginTop: 14, borderRadius: 9, paddingVertical: 13, alignItems: 'center' },
-  primaryBtnText: { fontWeight: '600', fontSize: 15, letterSpacing: 0.5 },
+  inlineTitle: { fontSize: 14, fontWeight: '800', marginTop: 4, marginBottom: 8 },
   secondaryBtn: { borderWidth: 1, borderRadius: 9, paddingVertical: 12, alignItems: 'center' },
   secondaryBtnText: { fontSize: 14, fontWeight: '600', letterSpacing: 0.5 },
   albumGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 12 },

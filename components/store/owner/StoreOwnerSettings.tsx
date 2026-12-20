@@ -2,35 +2,32 @@ import { router } from 'expo-router';
 import React from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Linking from 'expo-linking';
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { MerchantNavRow } from '@/components/owner/merchant/MerchantNavRow';
 import { OwnerSectionCard } from '@/components/owner/OwnerSectionCard';
+import { WeeklyHoursEditor } from '@/components/owner/WeeklyHoursEditor';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
 import { useAppSignOut } from '@/lib/auth/useAppSignOut';
+import type { ShopDayHours } from '@/lib/booking/types';
 import { showCustomConfirm } from '@/lib/ui/CustomConfirmProvider';
 
 type Props = {
   fieldStyle: object[];
-  workOpenTime: string;
-  workCloseTime: string;
+  weeklyHours: ShopDayHours[];
   scheduleInlineOk: boolean;
   scheduleHint?: string;
-  onChangeWorkOpenTime: (value: string) => void;
-  onChangeWorkCloseTime: (value: string) => void;
+  onChangeWeeklyHours: (hours: ShopDayHours[]) => void;
   onSaveSchedule: () => void;
   onOpenNotifications: () => void;
 };
 
 export function StoreOwnerSettings({
-  fieldStyle,
-  workOpenTime,
-  workCloseTime,
+  weeklyHours,
   scheduleInlineOk,
   scheduleHint,
-  onChangeWorkOpenTime,
-  onChangeWorkCloseTime,
+  onChangeWeeklyHours,
   onSaveSchedule,
   onOpenNotifications,
 }: Props) {
@@ -89,22 +86,11 @@ export function StoreOwnerSettings({
   return (
     <>
       <OwnerSectionCard theme={theme} title={t('shop_manage_schedule_title')} subtitle={t('store_settings_hours_lead')}>
-        <Text style={[styles.meta, { color: theme.textMuted }]}>{t('shop_manage_time_format_hint')}</Text>
-        <Text style={[styles.label, { color: theme.text }]}>{t('shop_manage_work_open_label')}</Text>
-        <TextInput
-          placeholder="12:00"
-          placeholderTextColor={theme.textDim}
-          value={workOpenTime}
-          onChangeText={onChangeWorkOpenTime}
-          style={fieldStyle}
-        />
-        <Text style={[styles.label, { color: theme.text }]}>{t('shop_manage_work_close_label')}</Text>
-        <TextInput
-          placeholder="22:00"
-          placeholderTextColor={theme.textDim}
-          value={workCloseTime}
-          onChangeText={onChangeWorkCloseTime}
-          style={fieldStyle}
+        <WeeklyHoursEditor
+          hours={weeklyHours}
+          onChange={(hours) => {
+            onChangeWeeklyHours(hours);
+          }}
         />
         {scheduleHint ? <Text style={[styles.meta, { color: theme.accent }]}>{scheduleHint}</Text> : null}
         {scheduleInlineOk ? (
@@ -170,8 +156,8 @@ export function StoreOwnerSettings({
       <Pressable
         onPress={onSignOutPress}
         disabled={signingOut}
-        style={[styles.signOutBtn, { borderColor: theme.danger, opacity: signingOut ? 0.65 : 1 }]}>
-        <Text style={[styles.signOutText, { color: theme.danger }]}>{t('merchant_settings_sign_out')}</Text>
+        style={({ pressed }) => [styles.signOutBtn, { opacity: signingOut || pressed ? 0.7 : 1 }]}>
+        <Text style={[styles.signOutText, { color: theme.textMuted }]}>{t('merchant_settings_sign_out')}</Text>
       </Pressable>
     </>
   );
@@ -183,12 +169,10 @@ const styles = StyleSheet.create({
   primaryBtn: { marginTop: 14, borderRadius: 9, paddingVertical: 13, alignItems: 'center' },
   primaryBtnText: { fontWeight: '600', fontSize: 15, letterSpacing: 0.5 },
   signOutBtn: {
-    borderWidth: 1,
-    borderRadius: 9,
-    paddingVertical: 14,
+    paddingVertical: 12,
     alignItems: 'center',
-    marginTop: 4,
+    marginTop: 6,
     marginBottom: 8,
   },
-  signOutText: { fontSize: 16, fontWeight: '600', letterSpacing: 0.5 },
+  signOutText: { fontSize: 14, fontWeight: '700' },
 });

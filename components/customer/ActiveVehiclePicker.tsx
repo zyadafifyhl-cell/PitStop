@@ -6,13 +6,14 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
 import type { CustomerVehicle } from '@/lib/booking/types';
+import { toTitleCaseLabel } from '@/lib/text/titleCaseLabel';
 import {
   loadVehiclePickerState,
   setActiveVehicle,
 } from '@/lib/booking/vehicleStorage';
 
 export function formatVehicleDisplay(vehicle: CustomerVehicle): string {
-  const name = vehicle.makeModel.trim();
+  const name = toTitleCaseLabel(vehicle.makeModel).trim();
   const color = vehicle.color?.trim();
   return color ? `${name} · ${color}` : name;
 }

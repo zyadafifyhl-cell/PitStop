@@ -18,6 +18,7 @@ import { useCustomerAuth } from '@/context/CustomerAuthContext';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
 import type { CustomerVehicle } from '@/lib/booking/types';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 import {
   addCustomerVehicle,
   getActiveVehicleId,
@@ -92,7 +93,7 @@ export default function VehicleManagementScreen() {
   function openEdit(vehicle: CustomerVehicle) {
     setEditingId(vehicle.id);
     setForm({
-      makeModel: vehicle.makeModel,
+      makeModel: toTitleCaseLabel(vehicle.makeModel),
       color: vehicle.color ?? '',
     });
     setFormVisible(true);
@@ -100,7 +101,7 @@ export default function VehicleManagementScreen() {
 
   async function onSave() {
     if (!customer || isGuest) return;
-    const makeModel = form.makeModel.trim();
+    const makeModel = toTitleCaseLabelTrimmed(form.makeModel);
     if (!makeModel) {
       Alert.alert(t('book_missing_title'), t('book_missing_car_type'));
       return;
@@ -197,7 +198,8 @@ export default function VehicleManagementScreen() {
             </Text>
             <TextInput
               value={form.makeModel}
-              onChangeText={(makeModel) => setForm((prev) => ({ ...prev, makeModel }))}
+              onChangeText={(makeModel) => setForm((prev) => ({ ...prev, makeModel: toTitleCaseLabel(makeModel) }))}
+              autoCapitalize="words"
               placeholder={t('book_car_type_placeholder')}
               placeholderTextColor={theme.textDim}
               style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}

@@ -1,4 +1,4 @@
-import { clampTotalBays, SLOT_GRID_MINUTES } from '@/lib/booking/bayCapacityConfig';
+import { clampTotalBays, SLOT_GRID_MINUTES, snapLocalToSlotGridMs } from '@/lib/booking/bayCapacityConfig';
 import { slotStartLocalMs } from '@/lib/booking/format';
 import type { Booking, BookingStatus } from '@/lib/booking/types';
 
@@ -19,6 +19,20 @@ export function bookingDurationMinutes(booking: Pick<Booking, 'serviceDurationMi
   return SLOT_GRID_MINUTES;
 }
 
+/** Align occupancy to the same 30-minute grid used by app slot bookings. */
+export function bookingOccupancyWindow(booking: Pick<Booking, 'scheduledAt' | 'serviceDurationMinutes'>): {
+  startMs: number;
+  endMs: number;
+} | null {
+  const rawStart = new Date(booking.scheduledAt).getTime();
+  if (Number.isNaN(rawStart)) return null;
+  const startMs = snapLocalToSlotGridMs(rawStart);
+  return {
+    startMs,
+    endMs: startMs + bookingDurationMinutes(booking) * 60_000,
+  };
+}
+
 /** 30-minute block starts covered by an appointment of `durationMinutes` beginning at `startMs`. */
 export function appointmentBlockStarts(startMs: number, durationMinutes: number): number[] {
   const duration = Math.max(1, Math.round(durationMinutes));
@@ -35,11 +49,10 @@ export function appointmentBlockStarts(startMs: number, durationMinutes: number)
 function bookingOverlapsBlock(booking: OccupyingBooking, blockStartMs: number, branchId?: string): boolean {
   if (!booking.status || !OCCUPYING_STATUSES.includes(booking.status)) return false;
   if (branchId && booking.branchId && booking.branchId !== branchId) return false;
-  const bookedMs = new Date(booking.scheduledAt).getTime();
-  if (Number.isNaN(bookedMs)) return false;
-  const bookedEndMs = bookedMs + bookingDurationMinutes(booking) * 60_000;
+  const window = bookingOccupancyWindow(booking);
+  if (!window) return false;
   const blockEndMs = blockStartMs + SLOT_GRID_MINUTES * 60_000;
-  return bookedMs < blockEndMs && bookedEndMs > blockStartMs;
+  return window.startMs < blockEndMs && window.endMs > blockStartMs;
 }
 
 /** Bays taken by something other than a booking, e.g. a shop lock, in one 30-minute block. */

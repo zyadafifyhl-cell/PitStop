@@ -21,6 +21,7 @@ import {
   isShopStaffEmailRemote,
 } from '@/lib/booking/catalogRepository';
 import { normalizePhoneE164 } from '@/lib/phone';
+import { toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 import { classifySignInError } from '@/lib/auth/classifySignInError';
 import { beginAuthMutation, endAuthMutation, isAuthMutationInProgress } from '@/lib/auth/authMutationLock';
 import { tabAuthStorage } from '@/lib/storage/webTabAuthStorage';
@@ -225,7 +226,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
       try {
         const supabase = getSupabase();
         if (!supabase) return 'not_configured';
-        const name = input.name.trim();
+        const name = toTitleCaseLabelTrimmed(input.name);
         const email = input.email.trim().toLowerCase();
         const phone = normalizePhoneE164(input.phone);
         if (!name || !email.includes('@') || !phone) return 'invalid';
@@ -308,7 +309,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
       if (input.password?.trim() && !isStrongPassword(input.password)) return 'weak_password';
       const result = await updateCustomerProfile({
         userId: customer.id,
-        name: input.name,
+        name: toTitleCaseLabelTrimmed(input.name),
         email: input.email,
         phone: input.phone,
         password: input.password,

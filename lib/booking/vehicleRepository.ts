@@ -1,5 +1,6 @@
 import type { CustomerVehicle } from '@/lib/booking/types';
 import { getSupabase } from '@/lib/supabase/client';
+import { toTitleCaseLabel, toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 
 type UserVehicleRow = {
   id: string;
@@ -20,8 +21,8 @@ function isUuid(value: string | undefined): value is string {
 function mapRow(row: UserVehicleRow): CustomerVehicle {
   return {
     id: row.id,
-    label: row.label,
-    makeModel: row.make_model,
+    label: toTitleCaseLabel(row.label),
+    makeModel: toTitleCaseLabel(row.make_model),
     color: row.color ?? undefined,
     plate: row.plate ?? undefined,
     createdAt: row.created_at,
@@ -91,7 +92,7 @@ export async function addUserVehicleRemote(
   const authUserId = await resolveAuthenticatedUserId(userId);
   if (!supabase || !authUserId) return null;
 
-  const makeModel = input.makeModel.trim();
+  const makeModel = toTitleCaseLabelTrimmed(input.makeModel);
   if (!makeModel) return null;
 
   const setActive = input.setActive !== false;
@@ -109,7 +110,7 @@ export async function addUserVehicleRemote(
     .from('user_vehicles')
     .insert({
       user_id: authUserId,
-      label: input.label?.trim() || makeModel,
+      label: toTitleCaseLabelTrimmed(input.label) || makeModel,
       make_model: makeModel,
       color: input.color?.trim() || null,
       plate: input.plate?.trim() || null,
@@ -136,8 +137,8 @@ export async function updateUserVehicleRemote(
   if (!supabase || !authUserId || !isUuid(vehicleId)) return null;
 
   const patch: Record<string, string | null> = { updated_at: new Date().toISOString() };
-  if (input.label != null) patch.label = input.label.trim() || input.makeModel?.trim() || '';
-  if (input.makeModel != null) patch.make_model = input.makeModel.trim();
+  if (input.label != null) patch.label = toTitleCaseLabelTrimmed(input.label) || toTitleCaseLabelTrimmed(input.makeModel) || '';
+  if (input.makeModel != null) patch.make_model = toTitleCaseLabelTrimmed(input.makeModel);
   if (input.color != null) patch.color = input.color.trim() || null;
   if (input.plate != null) patch.plate = input.plate.trim() || null;
 

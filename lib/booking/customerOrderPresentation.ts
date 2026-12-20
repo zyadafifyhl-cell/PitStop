@@ -3,6 +3,7 @@ import type { AppThemeTokens } from '@/constants/Theme';
 import type { Booking, Shop, ShopType } from '@/lib/booking/types';
 import { bookingStatusLabel, shopTypeLabel } from '@/lib/booking/format';
 import { formatEgp, normalizeBookingMoney } from '@/lib/booking/reporting';
+import { toTitleCaseLabel } from '@/lib/text/titleCaseLabel';
 
 export function formatOrderCardDateTime(iso: string, locale: Locale): string {
   const d = new Date(iso);
@@ -39,7 +40,7 @@ export function serviceIconName(type: ShopType): 'wrench' | 'tint' | 'cogs' | 'l
 }
 
 export function formatVehicleLine(booking: Booking): string {
-  const parts = [booking.carType.trim()];
+  const parts = [toTitleCaseLabel(booking.carType).trim()];
   if (booking.carColor?.trim()) parts.push(booking.carColor.trim());
   return parts.filter(Boolean).join(' · ');
 }
