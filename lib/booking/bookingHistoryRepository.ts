@@ -48,7 +48,9 @@ export function isArchivedBookingStatus(status: BookingStatus): boolean {
 /** Active/upcoming merchant queue — excludes shop-suspended slots. */
 export function isActiveQueueBooking(booking: Booking, now = Date.now()): boolean {
   if (booking.status === 'suspended_by_shop') return false;
-  if (booking.status !== 'pending' && booking.status !== 'confirmed') return false;
+  if (booking.status !== 'pending' && booking.status !== 'confirmed' && booking.status !== 'in_progress') {
+    return false;
+  }
 
   const startMs = new Date(booking.scheduledAt).getTime();
   if (Number.isNaN(startMs)) return false;

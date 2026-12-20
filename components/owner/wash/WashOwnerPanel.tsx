@@ -11,6 +11,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   Text,
   TextInput,
@@ -61,9 +62,11 @@ import {
 import { pushCustomerNotification } from '@/lib/booking/commerceEvents';
 import {
   bookingStatusLabel,
+  buildScheduledIso,
   formatServiceDurationValue,
   normalizeTimeHm,
   shopTypeLabel,
+  toDateYmd,
 } from '@/lib/booking/format';
 import { formatVehicleLine, orderLineItems } from '@/lib/booking/customerOrderPresentation';
 import {
@@ -86,21 +89,23 @@ import {
   listBookingsForShop,
   markBookingNoShow,
   setBookingCarDroppedOff,
+  rescheduleBooking,
   startBookingService,
   updateBookingStatus,
   type DelayReasonKey,
 } from '@/lib/booking/storage';
 import { DelayBookingModal } from '@/components/owner/DelayBookingModal';
-import { applyCapacityToWeeklyHours } from '@/lib/booking/bayCapacity';
+import { applyCapacityToWeeklyHours, isSlotFullError } from '@/lib/booking/bayCapacity';
 import { STORE_PRODUCTS_RELEASED } from '@/lib/features/releaseHold';
-import { defaultWeeklyHours } from '@/lib/booking/shopSchedule';
+import { buildSlotsForShopDate, defaultWeeklyHours } from '@/lib/booking/shopSchedule';
 import { mergeWashBranchIntoExtras } from '@/lib/booking/wash/washSync';
 import { formatPhoneDisplay, openPhone, openWhatsAppTo } from '@/lib/linking/contact';
 import { userAlert, userConfirm } from '@/lib/ui/userAlert';
 import { logAndGetSafeErrorMessage } from '@/lib/errors/userError';
 import type { Booking, BookingStatus, Shop, ShopDayHours, ShopService } from '@/lib/booking/types';
-import { computeWashAnalytics, selectShopAppointments, selectTodayShopBookings } from '@/lib/booking/wash/washAnalytics';
+import { computeWashAnalytics, selectTodayShopBookings } from '@/lib/booking/wash/washAnalytics';
 import { currentMonthTimeframe, fetchPeakAnalytics } from '@/lib/posRepository';
+import { useOwnerNavLayout } from '@/lib/owner/ownerNavLayout';
 import { ShopFinanceOverview } from '@/components/owner/pos/ShopFinanceOverview';
 import { LogExpenseModal } from '@/components/owner/pos/LogExpenseModal';
 import { useShopAnalytics } from '@/lib/useShopAnalytics';
@@ -137,7 +142,7 @@ import {
   linkBranchManagerByEmail,
   removeBranchManagerRemote,
 } from '@/lib/booking/wash/branchManagerRepository';
-import { clearBranchManagerCache, filterOperationalBookingsForStaff, filterPendingQueueBookingsForStaff } from '@/lib/booking/wash/bookingDispatch';
+import { clearBranchManagerCache, filterOperationalBookingsForStaff } from '@/lib/booking/wash/bookingDispatch';
 import {
   WASH_DAY_LABELS,
   type WashAnalyticsSnapshot,
@@ -295,6 +300,7 @@ function applyBranchToForms(branch: WashBranch, setters: {
 export function WashOwnerPanel({ shop }: Props) {
   const theme = useAppTheme();
   const { t, tp, locale, isRTL } = useI18n();
+  const ownerNav = useOwnerNavLayout();
   const { shopStaff, staff, isOwner, isBranchManager, isPremium: authPremium } = useShopAuth();
   const { isPro } = useShopSubscription(shop.id);
   const isPremium = isPro || authPremium;
@@ -358,6 +364,10 @@ export function WashOwnerPanel({ shop }: Props) {
   const [rejectTarget, setRejectTarget] = useState<RejectTarget | null>(null);
   const [rejectNote, setRejectNote] = useState('');
   const [rejectBusy, setRejectBusy] = useState(false);
+  const [rescheduleTarget, setRescheduleTarget] = useState<Booking | null>(null);
+  const [rescheduleDateYmd, setRescheduleDateYmd] = useState(() => toDateYmd(new Date()));
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleBusy, setRescheduleBusy] = useState(false);
 
   const [saveNotice, setSaveNotice] = useState<{ title: string; body: string } | null>(null);
   const [employees, setEmployees] = useState<DbBranchEmployee[]>([]);
@@ -406,7 +416,7 @@ export function WashOwnerPanel({ shop }: Props) {
   const [focusStoreOrderId, setFocusStoreOrderId] = useState<string | null>(null);
   const [focusBookingId, setFocusBookingId] = useState<string | null>(null);
   const [pinnedBooking, setPinnedBooking] = useState<Booking | null>(null);
-  const pageScrollRef = useRef<ScrollView>(null);
+  const pageScrollRef = useRef<ScrollViewInstance>(null);
 
   const orderNotifier = useMerchantOrderNotifier({
     shopId: shop.id,
@@ -542,10 +552,12 @@ export function WashOwnerPanel({ shop }: Props) {
           locale,
           noServiceDataLabel: t('wash_analytics_no_service_data'),
         });
-        const operationalPending = (
-          await filterPendingQueueBookingsForStaff(shopStaff, bookingRows)
-        ).filter((row) => row.branchId === resolvedBranchUuid).length;
-        const statsWithOperationalPending = { ...stats, pendingRequests: operationalPending };
+        const inProgressCount = bookingRows.filter(
+          (row) =>
+            row.status === 'in_progress' &&
+            (!resolvedBranchUuid || !row.branchId || row.branchId === resolvedBranchUuid),
+        ).length;
+        const statsWithOperationalPending = { ...stats, pendingRequests: inProgressCount };
         const meta = await fetchBranchManagementMeta(branch.id);
 
         setBranchState(stateWithCoupons);
@@ -754,19 +766,6 @@ export function WashOwnerPanel({ shop }: Props) {
     () => selectTodayShopBookings(shopBookingRows, analyticsBranchId),
     [shopBookingRows, analyticsBranchId],
   );
-  const shopAppointments = useMemo(() => selectShopAppointments(shopBookingRows), [shopBookingRows]);
-  const pendingRequestRows = useMemo(() => {
-    const nowMs = Date.now();
-    return bookings
-      .filter((booking) => {
-        if (booking.status !== 'pending') return false;
-        if (focusBookingId && booking.id === focusBookingId) return false;
-        if (analyticsBranchId && booking.branchId && booking.branchId !== analyticsBranchId) return false;
-        const ms = new Date(booking.scheduledAt).getTime();
-        return !Number.isFinite(ms) || ms > nowMs;
-      })
-      .sort((a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime());
-  }, [bookings, analyticsBranchId, focusBookingId]);
   const bookedCars = useMemo(() => {
     const now = new Date();
     const nowMs = now.getTime();
@@ -774,7 +773,7 @@ export function WashOwnerPanel({ shop }: Props) {
     const upcoming: Booking[] = [];
     const earlierToday: Booking[] = [];
     for (const booking of shopBookingRows) {
-      if (booking.status !== 'confirmed' && booking.status !== 'in_progress') continue;
+      if (booking.status !== 'confirmed' && booking.status !== 'in_progress' && booking.status !== 'pending') continue;
       const ms = new Date(booking.scheduledAt).getTime();
       if (booking.status === 'in_progress' || (Number.isFinite(ms) && ms >= nowMs)) {
         upcoming.push(booking);
@@ -784,28 +783,18 @@ export function WashOwnerPanel({ shop }: Props) {
     }
     const byTime = (a: Booking, b: Booking) =>
       new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime();
-    upcoming.sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'in_progress' ? -1 : 1;
-      return byTime(a, b);
-    });
+    upcoming.sort(byTime);
     earlierToday.sort(byTime);
     return { upcoming, earlierToday };
   }, [shopBookingRows]);
-  const visibleTodayCount = useMemo(() => {
-    const ids = new Set(todayBookingRows.map((booking) => booking.id));
-    const now = new Date();
-    for (const booking of [...shopAppointments.upcoming, ...shopAppointments.earlierToday]) {
-      const when = new Date(booking.scheduledAt);
-      if (
-        when.getFullYear() === now.getFullYear() &&
-        when.getMonth() === now.getMonth() &&
-        when.getDate() === now.getDate()
-      ) {
-        ids.add(booking.id);
-      }
-    }
-    return ids.size;
-  }, [todayBookingRows, shopAppointments]);
+  const todayAppCount = useMemo(
+    () => todayBookingRows.filter((booking) => booking.bookingType !== 'walk_in').length,
+    [todayBookingRows],
+  );
+  const todayWalkInCount = useMemo(
+    () => todayBookingRows.filter((booking) => booking.bookingType === 'walk_in').length,
+    [todayBookingRows],
+  );
 
   function requestPremiumUpgrade() {
     setPremiumModalVisible(true);
@@ -1727,6 +1716,50 @@ export function WashOwnerPanel({ shop }: Props) {
     }
   }
 
+  function onCancelActiveBooking(booking: Booking) {
+    void userConfirm(t('owner_cancel_booking_title'), t('owner_cancel_booking_body'), {
+      confirmLabel: t('owner_cancel_booking_confirm'),
+      cancelLabel: t('owner_cancel_booking_keep'),
+    }).then((ok) => {
+      if (ok) void onBookingStatusChange(booking, 'cancelled');
+    });
+  }
+
+  function openReschedule(booking: Booking) {
+    const when = new Date(booking.scheduledAt);
+    setRescheduleTarget(booking);
+    setRescheduleDateYmd(Number.isNaN(when.getTime()) ? toDateYmd(new Date()) : toDateYmd(when));
+    setRescheduleTime(
+      Number.isNaN(when.getTime())
+        ? ''
+        : `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`,
+    );
+  }
+
+  async function submitReschedule() {
+    if (!rescheduleTarget || !rescheduleTime) return;
+    const scheduledAt = buildScheduledIso(rescheduleDateYmd, rescheduleTime);
+    if (!scheduledAt) return;
+    setRescheduleBusy(true);
+    try {
+      const updated = await rescheduleBooking(rescheduleTarget, scheduledAt);
+      if (!updated) {
+        userAlert(t('owner_delay_fail'), t('book_slot_full_error'));
+        return;
+      }
+      setRescheduleTarget(null);
+      await applyLifecycleBooking(updated);
+    } catch (error) {
+      if (isSlotFullError(error)) {
+        userAlert(t('bay_walk_in_full'), t('book_slot_full_error'));
+        return;
+      }
+      userAlert(t('owner_delay_fail'), logAndGetSafeErrorMessage(error, t, 'owner.reschedule'));
+    } finally {
+      setRescheduleBusy(false);
+    }
+  }
+
   async function onContactCustomer(phone: string) {
     try {
       await openPhone(phone);
@@ -1778,16 +1811,15 @@ export function WashOwnerPanel({ shop }: Props) {
       booking.finalAmountPaidEgp ?? lineItems.reduce((sum, item) => sum + item.qty * item.priceEgp, 0);
     const serviceSummary = lineItems.map((item) => `${item.qty} x ${item.label}`).join(', ');
     const statusTone =
-      booking.status === 'pending'
-        ? { label: t('owner_status_pending'), fg: theme.warning, bg: theme.warningSoft }
-        : booking.status === 'confirmed'
+      booking.status === 'pending' || booking.status === 'confirmed'
           ? { label: t('owner_status_accepted'), fg: theme.accent, bg: theme.accentSoft }
           : booking.status === 'in_progress'
             ? { label: t('owner_status_in_progress'), fg: theme.success, bg: theme.successSoft }
             : { label: bookingStatusLabel(booking.status, locale), fg: theme.textMuted, bg: theme.cardHover };
     const busy = lifecycleBusyId === booking.id;
     const plate = booking.carPlate?.trim();
-    const isActiveJob = booking.status === 'confirmed' || booking.status === 'in_progress';
+    const isActiveJob =
+      booking.status === 'confirmed' || booking.status === 'in_progress' || booking.status === 'pending';
     const expectedEndMs = booking.expectedCompletionAt ? new Date(booking.expectedCompletionAt).getTime() : NaN;
     const isOverdue = booking.status === 'in_progress' && !Number.isNaN(expectedEndMs) && expectedEndMs < Date.now();
     const delayMinutes = booking.delayMinutes ?? 0;
@@ -1801,6 +1833,21 @@ export function WashOwnerPanel({ shop }: Props) {
             <Text style={[styles.compactTime, { color: theme.text }]}>{timeLabel}</Text>
             {dayLabel ? <Text style={[styles.compactSub, { color: theme.textMuted }]}>{dayLabel}</Text> : null}
           </View>
+          <View
+            style={[
+              styles.sourceBadge,
+              booking.bookingType === 'walk_in'
+                ? { backgroundColor: theme.accentSoft, borderColor: theme.accent }
+                : { backgroundColor: theme.bg, borderColor: theme.border },
+            ]}>
+            <Text
+              style={[
+                styles.sourceBadgeText,
+                { color: booking.bookingType === 'walk_in' ? theme.accent : theme.text },
+              ]}>
+              {booking.bookingType === 'walk_in' ? t('booking_source_walk_in') : t('booking_source_app')}
+            </Text>
+          </View>
           <View style={[styles.statusBadge, { backgroundColor: statusTone.bg }]}>
             <Text style={[styles.statusBadgeText, { color: statusTone.fg }]}>{statusTone.label}</Text>
           </View>
@@ -1810,9 +1857,6 @@ export function WashOwnerPanel({ shop }: Props) {
         <View style={styles.compactBody}>
           <Text style={[styles.compactName, { color: theme.text }]} numberOfLines={1}>
             {booking.customerName || formatPhoneDisplay(booking.customerPhone)}
-            {booking.bookingType === 'walk_in' ? (
-              <Text style={[styles.compactSub, { color: theme.accent }]}>  {t('walk_in_booking_badge')}</Text>
-            ) : null}
           </Text>
           <View style={[styles.compactMetaRow, isRTL && styles.bookingTopRowRtl]}>
             <Text style={[styles.compactMeta, { color: theme.text }]} numberOfLines={1}>
@@ -1902,24 +1946,7 @@ export function WashOwnerPanel({ shop }: Props) {
 
         {showActions ? (
           <View style={[styles.compactActions, isRTL && styles.bookingTopRowRtl]}>
-            {booking.status === 'pending' ? (
-              <>
-                <Pressable
-                  onPress={() => onBookingStatusChange(booking, 'confirmed')}
-                  style={[styles.compactBtn, { backgroundColor: theme.accent, borderColor: theme.accent }]}>
-                  <Text style={[styles.actionText, { color: theme.onAccent }]}>{t('wash_action_accept')}</Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => {
-                    setRejectNote('');
-                    setRejectTarget({ booking });
-                  }}
-                  style={[styles.compactBtn, { backgroundColor: theme.danger, borderColor: theme.danger }]}>
-                  <Text style={styles.actionText}>{t('wash_action_reject')}</Text>
-                </Pressable>
-              </>
-            ) : null}
-            {booking.status === 'confirmed' ? (
+            {booking.status === 'confirmed' || booking.status === 'pending' ? (
               <Pressable
                 onPress={() => void onMarkArrived(booking)}
                 disabled={busy}
@@ -1943,7 +1970,23 @@ export function WashOwnerPanel({ shop }: Props) {
                 )}
               </Pressable>
             ) : null}
-            {booking.status === 'confirmed' || booking.status === 'in_progress' ? (
+            {booking.status === 'confirmed' || booking.status === 'in_progress' || booking.status === 'pending' ? (
+              <>
+                <Pressable
+                  onPress={() => openReschedule(booking)}
+                  disabled={busy}
+                  style={[styles.compactBtn, { borderColor: theme.accent, backgroundColor: theme.bgElevated }]}>
+                  <Text style={[styles.chipBtnText, { color: theme.accent }]}>{t('owner_action_reschedule')}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => onCancelActiveBooking(booking)}
+                  disabled={busy}
+                  style={[styles.compactBtn, { borderColor: theme.danger, backgroundColor: theme.bgElevated }]}>
+                  <Text style={[styles.chipBtnText, { color: theme.danger }]}>{t('owner_action_cancel_booking')}</Text>
+                </Pressable>
+              </>
+            ) : null}
+            {booking.status === 'confirmed' || booking.status === 'in_progress' || booking.status === 'pending' ? (
               <Pressable
                 onPress={() => onMerchantNoShowOverride(booking)}
                 disabled={busy}
@@ -2241,8 +2284,22 @@ export function WashOwnerPanel({ shop }: Props) {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.bg }]}>
-      <ScrollView ref={pageScrollRef} style={styles.scrollContainer} contentContainerStyle={styles.scrollContent}>
-        {group !== null ? <OwnerGroupBackBar title={activeGroupTitle} onBack={() => setGroup(null)} /> : null}
+      <ScrollView
+        ref={pageScrollRef}
+        style={styles.scrollContainer}
+        contentContainerStyle={[
+          styles.scrollContent,
+          ownerNav.desktop
+            ? {
+                paddingBottom: 32,
+                maxWidth: 1360,
+                alignSelf: 'center',
+                width: '100%',
+                ...(isRTL ? { paddingRight: ownerNav.contentPad } : { paddingLeft: ownerNav.contentPad }),
+              }
+            : null,
+        ]}>
+        {group !== null && !ownerNav.desktop ? <OwnerGroupBackBar title={activeGroupTitle} onBack={() => setGroup(null)} /> : null}
         {(group === null || group === 'account') && (
           <OwnerProfileHeader
             theme={theme}
@@ -2340,45 +2397,26 @@ export function WashOwnerPanel({ shop }: Props) {
                 ) : null}
                 {loading && !analytics ? <ActivityIndicator color={theme.accent} style={{ marginVertical: 16 }} /> : null}
                 {analytics ? (
-                  <OwnerSectionCard theme={theme} title={t('owner_dashboard_overview')} subtitle={t('wash_dashboard_lead')}>
+                  <OwnerSectionCard
+                    theme={theme}
+                    title={t('owner_dashboard_today_bookings')}
+                    subtitle={t('wash_dashboard_lead')}>
                     <OwnerMetricsGrid
                       metrics={[
                         {
-                          id: 'today',
-                          label: t('owner_dashboard_today_bookings'),
-                          value: visibleTodayCount,
-                          icon: 'calendar-check-o',
+                          id: 'app',
+                          label: t('owner_dashboard_app_bookings'),
+                          value: todayAppCount,
+                          icon: 'mobile',
                         },
                         {
-                          id: 'pending',
-                          label: t('owner_dashboard_pending_requests'),
-                          value: analytics.pendingRequests,
-                          icon: 'clock-o',
-                          tone: 'warning',
+                          id: 'walk_in',
+                          label: t('owner_dashboard_walk_in_bookings'),
+                          value: todayWalkInCount,
+                          icon: 'car',
                         },
                       ]}
                     />
-                  </OwnerSectionCard>
-                ) : null}
-                {analytics ? (
-                  <OwnerSectionCard
-                    theme={theme}
-                    title={
-                      pendingRequestRows.length > 0
-                        ? `${t('owner_pending_title')} (${pendingRequestRows.length})`
-                        : t('owner_pending_title')
-                    }
-                    subtitle={t('owner_pending_lead')}
-                    icon="bell">
-                    {pendingRequestRows.length === 0 ? (
-                      <Text style={[styles.meta, { color: theme.textMuted, marginTop: 4 }]}>
-                        {t('owner_pending_empty')}
-                      </Text>
-                    ) : (
-                      <View style={styles.compactList}>
-                        {pendingRequestRows.map((booking) => renderBookingCard(booking, true))}
-                      </View>
-                    )}
                   </OwnerSectionCard>
                 ) : null}
                 {analytics ? (
@@ -2791,6 +2829,8 @@ export function WashOwnerPanel({ shop }: Props) {
       <OwnerDashboardNav
         tabs={ownerNavTabs}
         activeTab={group ?? 'home'}
+        homeActive={group === null}
+        onHomePress={() => setGroup(null)}
         onChange={(id) => setGroup(id as NonNullable<typeof group>)}
       />
 
@@ -2869,6 +2909,74 @@ export function WashOwnerPanel({ shop }: Props) {
         onClose={() => setDelayTarget(null)}
         onSubmit={submitDelay}
       />
+
+      <Modal
+        visible={!!rescheduleTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRescheduleTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>{t('owner_reschedule_title')}</Text>
+            <BookingDatePicker
+              valueYmd={rescheduleDateYmd}
+              onChangeYmd={setRescheduleDateYmd}
+              locale={locale}
+              label={t('book_date_label')}
+              pickHint={t('book_date_pick_hint')}
+              borderColor={theme.border}
+              backgroundColor={theme.bgElevated}
+              textColor={theme.text}
+            />
+            <View style={[styles.rescheduleSlots, isRTL && styles.bookingTopRowRtl]}>
+              {buildSlotsForShopDate({
+                extras: branchScheduleExtras,
+                dateYmd: rescheduleDateYmd,
+                bookings: shopBookingRows.filter((row) => row.id !== rescheduleTarget?.id),
+                branchId: analyticsBranchId ?? activeBranch?.id,
+                serviceDurationMinutes: rescheduleTarget?.serviceDurationMinutes,
+              }).map((slot) => {
+                const disabled = slot.status === 'booked';
+                const active = slot.time === rescheduleTime;
+                return (
+                  <Pressable
+                    key={slot.time}
+                    disabled={disabled}
+                    onPress={() => setRescheduleTime(slot.time)}
+                    style={[
+                      styles.rescheduleSlot,
+                      {
+                        borderColor: active ? theme.accent : theme.border,
+                        backgroundColor: active ? theme.accent : theme.bgElevated,
+                        opacity: disabled ? 0.45 : 1,
+                      },
+                    ]}>
+                    <Text style={{ color: active ? theme.onAccent : disabled ? theme.textDim : theme.text, fontWeight: '800' }}>
+                      {slot.time}
+                    </Text>
+                    {disabled ? (
+                      <Text style={{ color: theme.textDim, fontSize: 10, fontWeight: '800' }}>{t('slot_full_badge')}</Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setRescheduleTarget(null)}
+                style={[styles.modalBtnSecondary, { borderColor: theme.border }]}>
+                <Text style={[styles.modalBtnSecondaryText, { color: theme.text }]}>{t('alert_cancel')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void submitReschedule()}
+                disabled={rescheduleBusy || !rescheduleTime}
+                style={[styles.modalBtnPrimary, { backgroundColor: theme.accent, opacity: rescheduleBusy || !rescheduleTime ? 0.65 : 1 }]}>
+                <Text style={[styles.modalBtnPrimaryText, { color: theme.onAccent }]}>{t('owner_reschedule_save')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Add branch modal */}
       <Modal visible={addBranchModalVisible} transparent animationType="fade" onRequestClose={() => setAddBranchModalVisible(false)}>
@@ -3343,13 +3451,20 @@ const styles = StyleSheet.create({
   todayBookings: { gap: 10, marginTop: 14 },
   compactList: { gap: 8, marginTop: 6 },
   compactCard: { padding: 12, marginTop: 0, borderRadius: 12 },
-  compactTopRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  compactTopRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 },
   compactTimeCol: { flex: 1, minWidth: 0 },
   compactTime: { fontSize: 18, fontWeight: '900', lineHeight: 22 },
   compactSub: { fontSize: 12, lineHeight: 16 },
   compactPrice: { fontSize: 15, fontWeight: '900' },
   statusBadge: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
   statusBadgeText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.3 },
+  sourceBadge: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  sourceBadgeText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.2 },
   compactBody: { marginTop: 8, gap: 3 },
   compactName: { fontSize: 15, fontWeight: '800' },
   compactMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -3444,6 +3559,15 @@ const styles = StyleSheet.create({
   modalHelp: { fontSize: 12, lineHeight: 18, marginTop: 10 },
   modalScroll: { maxHeight: 320 },
   modalActions: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  rescheduleSlots: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+  rescheduleSlot: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    alignItems: 'center',
+    minWidth: 68,
+  },
   couponModalActions: { gap: 12, width: '100%' },
   serviceModalActions: {
     marginTop: 18,

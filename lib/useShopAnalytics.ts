@@ -23,7 +23,7 @@ export function useShopAnalytics(
     try {
       const next = await fetchShopAnalytics(shopId, range.from.toISOString(), range.to.toISOString(), {
         allowFallbackRange: isCurrentMonth,
-        allowDemo: timeframe === 'today' || isCurrentMonth,
+        allowDemo: timeframe === 'today' || timeframe === 'week' || isCurrentMonth,
       });
       setAnalytics(next);
     } finally {

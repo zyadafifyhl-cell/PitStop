@@ -5,7 +5,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Booking, BookingStatus } from '@/lib/booking/types';
 import {
   bookingEligibleForStaffAlert,
-  isPendingBookingStatus,
   loadScopedShopBookings,
   mergeBookingList,
   resolvePendingBookingsForStaff,
@@ -182,7 +181,7 @@ export function useMerchantOrderNotifier({
         row.id === bookingId ? { ...row, status, lifecycleAutoCompleted: undefined } : row,
       ),
     );
-    if (!isPendingBookingStatus(status)) {
+    if (status !== 'pending' && status !== 'confirmed') {
       setPendingBookings((prev) => prev.filter((row) => row.id !== bookingId));
     }
   }, []);
@@ -233,21 +232,13 @@ export function useMerchantOrderNotifier({
             }
             return;
           }
-          if (isPendingBookingStatus(booking.status)) {
+          if (booking.status === 'pending' || booking.status === 'confirmed') {
             void bookingEligibleForStaffAlert(staffRef.current, booking, activeBranchId).then((eligible) => {
               if (!eligible) {
                 setPendingBookings((prev) => prev.filter((row) => row.id !== booking.id));
                 return;
               }
               setPendingBookings((prev) => upsertPendingBookingSorted(prev, booking));
-              if (
-                previousStatus &&
-                !isPendingBookingStatus(previousStatus) &&
-                !alertedIdsRef.current.has(booking.id)
-              ) {
-                alertedIdsRef.current.add(booking.id);
-                void triggerMerchantOrderAlert(booking, localeRef.current);
-              }
             });
             return;
           }

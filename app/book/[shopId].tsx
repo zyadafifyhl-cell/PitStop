@@ -60,7 +60,8 @@ import {
   type TimeSlotOption,
 } from '@/lib/booking/shopSchedule';
 import { listSlotLocksForDay, type SlotLock } from '@/lib/booking/slotLocks';
-import { isSlotFullError } from '@/lib/booking/bayCapacity';
+import { isSlotFullError, overlayLiveSlotAvailability } from '@/lib/booking/bayCapacity';
+import { useDataChanges } from '@/lib/data/dataChanges';
 import { SLOT_GRID_MINUTES, toServiceDurationMinutes } from '@/lib/booking/bayCapacityConfig';
 import {
   cancelCustomerServiceBooking,
@@ -68,10 +69,9 @@ import {
   getMyPenaltyBalance,
   getSavedCustomerPhone,
   listBookingsForPhone,
-  listBookingsForShop,
   saveCustomerPhone,
 } from '@/lib/booking/storage';
-import { resolveDefaultBranchIdForShop } from '@/lib/booking/wash/branchRepository';
+import { resolveDefaultBranchIdForShop, resolveRemoteBranchId } from '@/lib/booking/wash/branchRepository';
 import {
   getMerchantLoyaltyCheckoutState,
   MERCHANT_LOYALTY_REDEEM_POINTS_PER_EGP,
@@ -84,7 +84,7 @@ import { buildBookReturnTo } from '@/lib/auth/returnTo';
 import { logAndGetSafeErrorMessage } from '@/lib/errors/userError';
 import { userAlert } from '@/lib/ui/userAlert';
 import { normalizePhoneE164 } from '@/lib/phone';
-import type { Booking, CustomerVehicle, ShopExtras } from '@/lib/booking/types';
+import type { CustomerVehicle, ShopExtras } from '@/lib/booking/types';
 import type { AppThemeTokens } from '@/constants/Theme';
 
 function resolveBookingPhone(raw: string): string | null {
@@ -152,7 +152,8 @@ export default function BookShopScreen() {
     timeSlot: string;
   } | null>(null);
   const [shopExtras, setShopExtras] = useState<ShopExtras | null>(null);
-  const [shopBookings, setShopBookings] = useState<Booking[]>([]);
+  const [liveTimeSlots, setLiveTimeSlots] = useState<TimeSlotOption[]>([]);
+  const [liveSlotsReady, setLiveSlotsReady] = useState(false);
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>(initialServiceIds);
   const [promoCode, setPromoCode] = useState('');
   const [applyingPromo, setApplyingPromo] = useState(false);
@@ -174,7 +175,7 @@ export default function BookShopScreen() {
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(offerIdParam ?? null);
   const [dismissedOfferIds, setDismissedOfferIds] = useState<string[]>([]);
   const [offerPickerOpen, setOfferPickerOpen] = useState(false);
-  const [bookingBranchId, setBookingBranchId] = useState<string | undefined>(branchIdParam);
+  const [bookingBranchId, setBookingBranchId] = useState<string | undefined>();
   const userPickedOfferRef = useRef(false);
 
   const CHECKOUT_ACCENT = theme.brand;
@@ -201,15 +202,18 @@ export default function BookShopScreen() {
   }, [customer?.id, isGuest]);
 
   useEffect(() => {
-    if (!shop?.id || bookingBranchId) return;
+    if (!shop?.id) return;
     let cancelled = false;
-    void resolveDefaultBranchIdForShop(shop.id).then((branchId) => {
-      if (!cancelled && branchId) setBookingBranchId(branchId);
-    });
+    const requested = branchIdParam?.trim();
+    void (requested ? resolveRemoteBranchId(shop.id, requested) : resolveDefaultBranchIdForShop(shop.id)).then(
+      (branchId) => {
+        if (!cancelled && branchId) setBookingBranchId(branchId);
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [shop?.id, bookingBranchId]);
+  }, [shop?.id, branchIdParam]);
 
   useEffect(() => {
     if (initialServiceIds.length) {
@@ -287,10 +291,7 @@ export default function BookShopScreen() {
 
   const refreshShopExtras = useCallback(async () => {
     if (!shop) return;
-    await Promise.all([
-      fetchShopExtrasWithBranch(shop.id, shop.type).then(setShopExtras),
-      listBookingsForShop(shop.id).then(setShopBookings),
-    ]);
+    setShopExtras(await fetchShopExtrasWithBranch(shop.id, shop.type));
   }, [shop]);
 
   useFocusEffect(
@@ -511,12 +512,12 @@ export default function BookShopScreen() {
     }, [refreshSlotLocks]),
   );
 
-  const timeSlots = useMemo((): TimeSlotOption[] => {
+  const baseTimeSlots = useMemo((): TimeSlotOption[] => {
     if (!hasOwnerSchedule) return [];
     return buildSlotsForShopDate({
       extras: shopExtras,
       dateYmd,
-      bookings: shopBookings,
+      bookings: [],
       now: new Date(slotNowMs),
       branchId: bookingBranchId,
       serviceDurationMinutes: selectedDurationMinutes,
@@ -526,12 +527,43 @@ export default function BookShopScreen() {
     hasOwnerSchedule,
     shopExtras,
     dateYmd,
-    shopBookings,
     slotNowMs,
     bookingBranchId,
     selectedDurationMinutes,
     slotLocks,
   ]);
+
+  const refreshLiveSlots = useCallback(async () => {
+    if (!bookingBranchId || baseTimeSlots.length === 0) {
+      setLiveTimeSlots(baseTimeSlots);
+      setLiveSlotsReady(true);
+      return;
+    }
+    const overlaid = await overlayLiveSlotAvailability({
+      branchId: bookingBranchId,
+      dateYmd,
+      slots: baseTimeSlots,
+      durationMinutes: selectedDurationMinutes,
+    });
+    setLiveTimeSlots(overlaid);
+    setLiveSlotsReady(true);
+  }, [baseTimeSlots, bookingBranchId, dateYmd, selectedDurationMinutes]);
+
+  useEffect(() => {
+    setLiveSlotsReady(false);
+    void refreshLiveSlots();
+    const timer = setInterval(() => {
+      void refreshLiveSlots();
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [refreshLiveSlots]);
+
+  useDataChanges(['bookings'], () => {
+    void refreshShopExtras();
+    void refreshLiveSlots();
+  });
+
+  const timeSlots = liveSlotsReady ? liveTimeSlots : [];
 
   useEffect(() => {
     const available = timeSlots.filter((s) => s.status !== 'booked');
@@ -578,6 +610,10 @@ export default function BookShopScreen() {
     }
     if ((shop.type === 'wash' || shop.type === 'detailing_studio') && activeServices.length && selectedServices.length === 0) {
       userAlert(t('book_missing_title'), t('book_missing_service'));
+      return;
+    }
+    if (!liveSlotsReady) {
+      userAlert(t('book_missing_title'), t('book_slots_loading'));
       return;
     }
     const scheduledAt = buildScheduledIso(dateYmd, timeSlot);
@@ -652,6 +688,8 @@ export default function BookShopScreen() {
         customerNotes: notesCombined,
         vehicleId,
       }, {
+        bookingType: 'app',
+        initialStatus: 'confirmed',
         appliedCouponId: showCoupons ? appliedCoupon?.couponId : undefined,
         couponUsageUserId: showCoupons ? customer.id : undefined,
         loyaltyCheckout,
@@ -721,7 +759,7 @@ export default function BookShopScreen() {
         const rows = await listBookingsForPhone(customer.phone, customer.id);
         bookingId =
           rows
-            .filter((row) => row.shopId === shop.id && row.status === 'pending')
+            .filter((row) => row.shopId === shop.id && (row.status === 'confirmed' || row.status === 'pending'))
             .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0]?.id ?? null;
       }
       if (!bookingId) {
@@ -738,7 +776,7 @@ export default function BookShopScreen() {
       closeReceipt();
       userAlert(
         t('book_cancel_success'),
-        result.penaltyApplied > 0 ? t('book_cancel_penalty_added') : t('book_cancel_body_pending'),
+        result.penaltyApplied > 0 ? t('book_cancel_penalty_added') : t('book_cancel_body'),
       );
     } finally {
       setCancellingReceipt(false);
@@ -1064,7 +1102,7 @@ export default function BookShopScreen() {
 
         {hasOwnerSchedule && shopExtras?.workOpenTime && shopExtras.workCloseTime ? (
           <Text style={[styles.scheduleHint, { color: theme.textMuted }]}>
-            {formatShopScheduleLine(shopExtras.workOpenTime, shopExtras.workCloseTime, locale)}
+            {formatShopScheduleLine(shopExtras.workOpenTime, shopExtras.workCloseTime, selectedDurationMinutes, locale)}
           </Text>
         ) : hasOwnerSchedule ? null : (
           <Text style={[styles.scheduleHint, { color: theme.textMuted }]}>{t('book_no_shop_hours')}</Text>
@@ -1073,6 +1111,11 @@ export default function BookShopScreen() {
         <Text style={[styles.label, { color: theme.text }]}>{t('book_time_label')}</Text>
         {!hasOwnerSchedule ? (
           <Text style={[styles.meta, { color: theme.textMuted }]}>{t('book_no_shop_hours')}</Text>
+        ) : !liveSlotsReady ? (
+          <View style={[styles.slotsLoading, isRTL && styles.slotsRtl]}>
+            <ActivityIndicator color={theme.accent} />
+            <Text style={[styles.meta, { color: theme.textMuted }]}>{t('book_slots_loading')}</Text>
+          </View>
         ) : timeSlots.length === 0 ? (
           <Text style={[styles.meta, { color: theme.textMuted }]}>{t('book_no_slots')}</Text>
         ) : (
@@ -1109,7 +1152,7 @@ export default function BookShopScreen() {
                         color: theme.textDim,
                         marginTop: 2,
                       }}>
-                      {slot.lock ? t('slot_closed_by_shop') : t('slot_fully_booked')}
+                      {slot.lock ? t('slot_closed_by_shop') : t('slot_full_badge')}
                     </Text>
                   ) : slot.status === 'almost_full' ? (
                     <Text
@@ -1609,6 +1652,7 @@ const styles = StyleSheet.create({
   notesInput: { minHeight: 96, paddingTop: 14 },
   slots: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   slotsRtl: { flexDirection: 'row-reverse' },
+  slotsLoading: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
   slot: {
     borderWidth: 1,
     borderRadius: 9,

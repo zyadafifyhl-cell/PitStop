@@ -24,7 +24,13 @@ import {
   cancelBookingReminders,
   scheduleBookingReminders,
 } from '@/lib/booking/bookingReminders';
-import { bookingStatusLabel, formatBookingDateTime } from '@/lib/booking/format';
+import { bookingStatusLabel, buildScheduledIso, formatBookingDateTime, toDateYmd } from '@/lib/booking/format';
+import { BookingDatePicker } from '@/components/ui/BookingDatePicker';
+import { buildSlotsForShopDate } from '@/lib/booking/shopSchedule';
+import { getShopExtras } from '@/lib/booking/shopExtrasStorage';
+import { isSlotFullError } from '@/lib/booking/bayCapacity';
+import { userAlert } from '@/lib/ui/userAlert';
+import type { ShopExtras } from '@/lib/booking/types';
 import { promptMerchantNoShowOverride } from '@/lib/booking/merchantBookingOverride';
 import { formatEgp } from '@/lib/booking/reporting';
 import { listShopReviews, setReviewOwnerReply, computeShopRatingSummary, formatReviewStarRow } from '@/lib/booking/reviewsStorage';
@@ -34,6 +40,7 @@ import {
   completeBookingService,
   listBookingsForShop,
   markBookingNoShow,
+  rescheduleBooking,
   startBookingService,
   updateBookingStatus,
 } from '@/lib/booking/storage';
@@ -120,6 +127,11 @@ export default function WashOwnerHubScreen() {
   const [walkInBranch, setWalkInBranch] = useState<WashBranch | null>(null);
   const [auditOrderBookings, setAuditOrderBookings] = useState<Booking[]>([]);
   const [shopBookings, setShopBookings] = useState<Booking[]>([]);
+  const [shopExtras, setShopExtras] = useState<ShopExtras | null>(null);
+  const [rescheduleTarget, setRescheduleTarget] = useState<Booking | null>(null);
+  const [rescheduleDateYmd, setRescheduleDateYmd] = useState(() => toDateYmd(new Date()));
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleBusy, setRescheduleBusy] = useState(false);
   const [branchLabels, setBranchLabels] = useState<ShopBranchLabel[]>([]);
   const [branchCount, setBranchCount] = useState(0);
   const [reviewBranchById, setReviewBranchById] = useState<Record<string, string | undefined>>({});
@@ -158,6 +170,7 @@ export default function WashOwnerHubScreen() {
       ]);
       const filteredNotifs = await filterWashNotificationsForStaff(shopStaff, notifRows);
       const auditOrders = await loadAuditPendingBookingsForStaff(shop.id, shopStaff, branchId);
+      const extras = await getShopExtras(shop.id);
       const reviewBranches = Object.fromEntries(
         reviewRows.map((review) => [
           review.id,
@@ -167,6 +180,7 @@ export default function WashOwnerHubScreen() {
       setNotifications(filteredNotifs);
       setReviews(reviewRows);
       setShopBookings(bookingRows);
+      setShopExtras(extras);
       setAuditOrderBookings(auditOrders);
       setBranchLabels(labels);
       setBranchCount(totalBranches);
@@ -284,7 +298,7 @@ export default function WashOwnerHubScreen() {
     orderNotifier.patchBookingLocally(booking.id, status);
     orderNotifier.removePendingLocally(booking.id);
     setAuditOrderBookings((prev) =>
-      status === 'pending'
+      status === 'pending' || status === 'confirmed'
         ? prev.map((row) => (row.id === booking.id ? { ...row, status } : row))
         : prev.filter((row) => row.id !== booking.id),
     );
@@ -313,6 +327,41 @@ export default function WashOwnerHubScreen() {
       await cancelBookingReminders(booking.id);
     }
     await refresh();
+  }
+
+  function openReschedule(booking: Booking) {
+    const when = new Date(booking.scheduledAt);
+    setRescheduleTarget(booking);
+    setRescheduleDateYmd(Number.isNaN(when.getTime()) ? toDateYmd(new Date()) : toDateYmd(when));
+    setRescheduleTime(
+      Number.isNaN(when.getTime())
+        ? ''
+        : `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`,
+    );
+  }
+
+  async function submitReschedule() {
+    if (!rescheduleTarget || !rescheduleTime) return;
+    const scheduledAt = buildScheduledIso(rescheduleDateYmd, rescheduleTime);
+    if (!scheduledAt) return;
+    setRescheduleBusy(true);
+    try {
+      const updated = await rescheduleBooking(rescheduleTarget, scheduledAt);
+      if (!updated) {
+        userAlert(t('owner_delay_fail'), t('book_slot_full_error'));
+        return;
+      }
+      setRescheduleTarget(null);
+      await refresh();
+    } catch (error) {
+      if (isSlotFullError(error)) {
+        userAlert(t('bay_walk_in_full'), t('book_slot_full_error'));
+        return;
+      }
+      userAlert(t('owner_delay_fail'), t('book_slot_full_error'));
+    } finally {
+      setRescheduleBusy(false);
+    }
   }
 
   async function onSubmitReject() {
@@ -491,12 +540,12 @@ export default function WashOwnerHubScreen() {
         <Text style={[styles.status, { color: theme.accent }]}>{bookingStatusLabel(booking.status, locale)}</Text>
 
         <View style={styles.actions}>
-          {booking.status === 'pending' ? (
+          {booking.status === 'confirmed' || booking.status === 'pending' || booking.status === 'in_progress' ? (
             <>
               <Pressable
-                onPress={() => onBookingStatusChange(booking, 'confirmed')}
-                style={[styles.chipBtn, { backgroundColor: theme.accent, borderColor: theme.accent }]}>
-                <Text style={[styles.chipText, { color: theme.onAccent }]}>{t('shop_action_approve')}</Text>
+                onPress={() => openReschedule(booking)}
+                style={[styles.chipBtn, { borderColor: theme.border }]}>
+                <Text style={[styles.chipText, { color: theme.accent }]}>{t('owner_action_reschedule')}</Text>
               </Pressable>
               <Pressable
                 onPress={() => {
@@ -504,7 +553,7 @@ export default function WashOwnerHubScreen() {
                   setRejectNote('');
                 }}
                 style={[styles.chipBtn, { backgroundColor: theme.danger, borderColor: theme.danger }]}>
-                <Text style={styles.chipText}>{t('shop_action_decline')}</Text>
+                <Text style={styles.chipText}>{t('owner_action_cancel_booking')}</Text>
               </Pressable>
             </>
           ) : null}
@@ -610,7 +659,7 @@ export default function WashOwnerHubScreen() {
       <Modal visible={!!rejectTarget} transparent animationType="fade" onRequestClose={() => setRejectTarget(null)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Text style={[styles.cardTitle, { color: theme.text }]}>{t('shop_booking_decision_decline_title')}</Text>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>{t('owner_cancel_booking_title')}</Text>
             <TextInput
               value={rejectNote}
               onChangeText={setRejectNote}
@@ -619,12 +668,82 @@ export default function WashOwnerHubScreen() {
               multiline
               style={[styles.noteInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}
             />
+            <View style={[styles.actions, isRTL && styles.actionsRtl]}>
+              <Pressable
+                onPress={() => setRejectTarget(null)}
+                style={[styles.chipBtn, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Text style={[styles.chipText, { color: theme.text }]}>{t('owner_cancel_booking_keep')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={onSubmitReject}
+                style={[styles.chipBtn, { backgroundColor: theme.accent, borderColor: theme.accent }]}>
+                <Text style={[styles.chipText, { color: theme.onAccent }]}>{t('owner_cancel_booking_confirm')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={!!rescheduleTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRescheduleTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>{t('owner_reschedule_title')}</Text>
+            <BookingDatePicker
+              valueYmd={rescheduleDateYmd}
+              onChangeYmd={setRescheduleDateYmd}
+              locale={locale}
+              label={t('book_date_label')}
+              pickHint={t('book_date_pick_hint')}
+              borderColor={theme.border}
+              backgroundColor={theme.bgElevated}
+              textColor={theme.text}
+            />
+            <View style={[styles.rescheduleSlots, isRTL && styles.reviewHeaderRtl]}>
+              {buildSlotsForShopDate({
+                extras: shopExtras,
+                dateYmd: rescheduleDateYmd,
+                bookings: shopBookings.filter((row) => row.id !== rescheduleTarget?.id),
+                branchId: rescheduleTarget?.branchId ?? branchId,
+                serviceDurationMinutes: rescheduleTarget?.serviceDurationMinutes,
+              }).map((slot) => {
+                const disabled = slot.status === 'booked';
+                const active = slot.time === rescheduleTime;
+                return (
+                  <Pressable
+                    key={slot.time}
+                    disabled={disabled}
+                    onPress={() => setRescheduleTime(slot.time)}
+                    style={[
+                      styles.rescheduleSlot,
+                      {
+                        borderColor: active ? theme.accent : theme.border,
+                        backgroundColor: active ? theme.accent : theme.bgElevated,
+                        opacity: disabled ? 0.45 : 1,
+                      },
+                    ]}>
+                    <Text style={{ color: active ? theme.onAccent : disabled ? theme.textDim : theme.text, fontWeight: '800' }}>
+                      {slot.time}
+                    </Text>
+                    {disabled ? (
+                      <Text style={{ color: theme.textDim, fontSize: 10, fontWeight: '800' }}>{t('slot_full_badge')}</Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
             <View style={styles.actions}>
-              <Pressable onPress={() => setRejectTarget(null)} style={[styles.chipBtn, { borderColor: theme.border }]}>
+              <Pressable onPress={() => setRescheduleTarget(null)} style={[styles.chipBtn, { borderColor: theme.border }]}>
                 <Text style={[styles.chipText, { color: theme.text }]}>{t('alert_cancel')}</Text>
               </Pressable>
-              <Pressable onPress={onSubmitReject} style={[styles.chipBtn, { backgroundColor: theme.danger, borderColor: theme.danger }]}>
-                <Text style={styles.chipText}>{t('shop_booking_decision_submit')}</Text>
+              <Pressable
+                onPress={() => void submitReschedule()}
+                disabled={rescheduleBusy || !rescheduleTime}
+                style={[styles.chipBtn, { backgroundColor: theme.accent, borderColor: theme.accent, opacity: rescheduleBusy || !rescheduleTime ? 0.65 : 1 }]}>
+                <Text style={[styles.chipText, { color: theme.onAccent }]}>{t('owner_reschedule_save')}</Text>
               </Pressable>
             </View>
           </View>
@@ -766,6 +885,7 @@ const styles = StyleSheet.create({
   meta: { fontSize: 14, lineHeight: 20, marginTop: 2 },
   status: { fontSize: 14, fontWeight: '800', marginTop: 8 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  actionsRtl: { flexDirection: 'row-reverse' },
   chipBtn: { borderWidth: 1, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 9 },
   chipText: { fontSize: 13, fontWeight: '600', letterSpacing: 0.5, color: '#fff' },
   primaryBtn: { borderRadius: 9, paddingVertical: 13, alignItems: 'center' },
@@ -773,4 +893,13 @@ const styles = StyleSheet.create({
   modalBackdrop: BOXED_OVERLAY.backdrop,
   modalCard: BOXED_OVERLAY.card,
   noteInput: { borderWidth: 1, borderRadius: 12, padding: 12, minHeight: 80, marginTop: 10, textAlignVertical: 'top' },
+  rescheduleSlots: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+  rescheduleSlot: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    alignItems: 'center',
+    minWidth: 68,
+  },
 });

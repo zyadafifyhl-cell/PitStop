@@ -85,13 +85,20 @@ export function isPendingBookingStatus(status: string): boolean {
   return status === 'pending';
 }
 
-/** Inbox/badge only keep pending bookings whose slot is still in the future. */
+export function isNewInboxBookingStatus(status: string): boolean {
+  return status === 'pending' || status === 'confirmed';
+}
+
+/** Inbox/badge keep newly confirmed bookings whose slot is still in the future. */
 export function isActionablePendingBooking(booking: Booking, now = Date.now()): boolean {
   const effective = applyVirtualBookingLifecycle(booking, now);
-  if (!isPendingBookingStatus(effective.status)) return false;
+  if (!isNewInboxBookingStatus(effective.status)) return false;
   const scheduledMs = new Date(booking.scheduledAt).getTime();
   if (!Number.isFinite(scheduledMs)) return false;
-  return scheduledMs > now;
+  if (scheduledMs <= now) return false;
+  const createdMs = new Date(booking.createdAt).getTime();
+  if (!Number.isFinite(createdMs)) return true;
+  return now - createdMs <= 24 * 60 * 60 * 1000;
 }
 
 /** Sync branch-manager scope (async owner fallback handled in loadScopedShopBookings). */
@@ -164,7 +171,7 @@ export async function resolveAuditPendingBookingsForStaff(
   if (staff?.role === 'branch_manager') {
     scoped = scopeBookingsForStaffView(bookings, staff);
   }
-  let pending = scoped.filter((row) => isPendingBookingStatus(row.status));
+  let pending = scoped.filter((row) => isNewInboxBookingStatus(row.status));
   if (activeBranchId) {
     pending = pending.filter((row) => !row.branchId || row.branchId === activeBranchId);
   }
@@ -211,7 +218,7 @@ export async function triggerMerchantOrderAlert(booking: Booking, locale: 'en' |
   }
   const when = formatBookingDateTime(booking.scheduledAt, locale);
   userAlert(
-    locale === 'ar' ? 'طلب حجز جديد!' : 'New booking request!',
+    locale === 'ar' ? 'حجز جديد!' : 'New booking!',
     `${booking.customerPhone} · ${booking.carType} · ${when}`,
   );
 }
@@ -288,15 +295,11 @@ async function dispatchMerchantBookingRow(
 
   const { input, handlers } = listener;
 
-  if (isPendingBookingStatus(booking.status)) {
+  if (isNewInboxBookingStatus(booking.status)) {
     const eligible = await bookingEligibleForStaffAlert(input.staff, booking, input.activeBranchId);
-    if (!eligible) return;
-    if (!previousStatus || !isPendingBookingStatus(previousStatus)) {
+    if (eligible && (!previousStatus || !isNewInboxBookingStatus(previousStatus))) {
       handlers.onPendingInsert?.(booking);
-    } else {
-      handlers.onBookingUpdate?.(booking, previousStatus);
     }
-    return;
   }
 
   handlers.onBookingUpdate?.(booking, previousStatus);

@@ -94,7 +94,7 @@ export function orderStatusLabel(status: Booking['status'], locale: Locale): str
 
 /** Keep arrived/in-progress visible to the customer until the job is actually done. */
 export function normalizeCustomerOrderStatus(status: Booking['status']): Booking['status'] {
-  return status;
+  return status === 'pending' ? 'confirmed' : status;
 }
 
 /** Customer-facing status. In-progress jobs stay in progress until the shop completes them. */

@@ -16,6 +16,7 @@ const CATEGORIES: ShopExpenseCategory[] = [
   'staff_wage',
   'tea_food',
   'maintenance',
+  'rent',
   'other',
 ];
 

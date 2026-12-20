@@ -62,6 +62,51 @@ export type BranchCapacityConfig = {
 
 const OCCUPYING_STATUSES: BookingStatus[] = ['pending', 'confirmed', 'in_progress'];
 
+export async function overlayLiveSlotAvailability<
+  T extends {
+    time: string;
+    status: 'available' | 'almost_full' | 'booked';
+    occupiedBays: number;
+    totalBays: number;
+    remainingBays: number;
+    lock?: unknown;
+  },
+>(input: {
+  branchId?: string;
+  dateYmd: string;
+  slots: T[];
+  durationMinutes: number;
+}): Promise<T[]> {
+  const branchId = input.branchId?.trim();
+  if (!branchId || input.slots.length === 0) return input.slots;
+
+  const next = await Promise.all(
+    input.slots.map(async (slot) => {
+      const iso = `${input.dateYmd}T${slot.time}:00`;
+      const local = new Date(iso);
+      if (Number.isNaN(local.getTime())) return slot;
+      const availability = await checkSlotAvailability(branchId, local.toISOString(), input.durationMinutes);
+      const totalBays = availability.total_bays || slot.totalBays;
+      const occupiedBays = availability.occupied_bays;
+      const remaining = availability.remaining_bays;
+      const status =
+        slot.lock || !availability.is_available || remaining <= 0
+          ? 'booked'
+          : remaining === 1
+            ? 'almost_full'
+            : 'available';
+      return {
+        ...slot,
+        status,
+        occupiedBays: Math.min(occupiedBays, totalBays),
+        totalBays,
+        remainingBays: remaining,
+      };
+    }),
+  );
+  return next;
+}
+
 function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
@@ -73,9 +118,9 @@ export function isOccupyingBookingStatus(status: BookingStatus | undefined): boo
 export function isSlotFullError(error: unknown): boolean {
   if (error instanceof SlotFullError) return true;
   if (!error || typeof error !== 'object') return false;
-  const row = error as { message?: string; code?: string };
-  const message = String(row.message ?? '');
-  return message.includes(SLOT_FULL_ERROR) || row.code === 'P0001';
+  const row = error as { message?: string; details?: string; hint?: string };
+  const message = `${row.message ?? ''} ${row.details ?? ''} ${row.hint ?? ''}`;
+  return message.includes(SLOT_FULL_ERROR);
 }
 
 export function bayOccupancyTone(occupied: number, total: number): BayOccupancyTone {
@@ -115,7 +160,7 @@ function parseAvailabilityPayload(raw: unknown): SlotAvailabilityResult | null {
   const remaining =
     row.remaining_bays != null ? Math.max(0, Number(row.remaining_bays)) : Math.max(total - occupied, 0);
   return {
-    is_available: row.is_available === true || remaining > 0,
+    is_available: remaining > 0,
     remaining_bays: remaining,
     total_bays: total,
     occupied_bays: Math.min(occupied, total),
@@ -130,11 +175,11 @@ export async function checkSlotAvailability(
   const supabase = getSupabase();
   const iso = typeof targetTime === 'string' ? targetTime : targetTime.toISOString();
   const duration = Math.max(1, Math.round(durationMinutes) || SLOT_GRID_MINUTES);
-  if (!branchId.trim()) {
-    return occupancyFromCounts(0, DEFAULT_TOTAL_BAYS);
+  if (!branchId.trim() || !isUuid(branchId)) {
+    return occupancyFromCounts(DEFAULT_TOTAL_BAYS, DEFAULT_TOTAL_BAYS);
   }
 
-  if (supabase && isUuid(branchId)) {
+  if (supabase) {
     const { data, error } = await supabase.rpc('check_slot_availability', {
       p_branch_id: branchId,
       p_target_time: iso,
@@ -143,6 +188,9 @@ export async function checkSlotAvailability(
     const parsed = !error ? parseAvailabilityPayload(data) : null;
     if (parsed) return parsed;
     if (error) console.warn('checkSlotAvailability:', error.message);
+    // Customers can only read their own bookings, so a table fallback would
+    // under-count occupancy. Fail closed until the security-definer RPC works.
+    return occupancyFromCounts(DEFAULT_TOTAL_BAYS, DEFAULT_TOTAL_BAYS);
   }
 
   return fallbackCheckSlotAvailability(branchId, iso, duration);
@@ -248,6 +296,7 @@ export async function saveShopCapacity(input: {
 
   return persistShopCapacityLocal(input.shopId, {
     totalBays,
+    slotDurationMinutes: SLOT_GRID_MINUTES,
     workOpenTime: input.openingTime,
     workCloseTime: input.closingTime,
     weeklyHours: weeklyHours.length ? weeklyHours : undefined,

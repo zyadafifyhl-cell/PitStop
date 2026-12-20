@@ -286,7 +286,7 @@ export async function countDoneBookingsForCustomerAtShop(input: {
   }
 
   if (input.customerPhone) {
-    const rows = await listBookingsForPhone(input.customerPhone);
+    const rows = await listBookingsForPhone(input.customerPhone, input.customerId);
     return rows.filter((row) => row.shopId === input.shopId && row.status === 'done').length;
   }
   return 0;

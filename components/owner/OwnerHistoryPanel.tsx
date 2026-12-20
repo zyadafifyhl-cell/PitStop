@@ -79,7 +79,7 @@ export function OwnerHistoryPanel({
   onReportGenerated,
 }: Props) {
   const theme = useAppTheme();
-  const { t, locale } = useI18n();
+  const { t, locale, isRTL } = useI18n();
   const prefix = variant === 'shop' ? 'shop_report' : 'wash_report';
   const [rows, setRows] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,6 +93,7 @@ export function OwnerHistoryPanel({
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
+  const [historyDateYmd, setHistoryDateYmd] = useState<string | null>(null);
   const [menuBookingId, setMenuBookingId] = useState<string | null>(null);
   const deferredRows = useDeferredValue(rows);
 
@@ -210,14 +211,21 @@ export function OwnerHistoryPanel({
 
   const historyRows = useMemo(() => {
     const visible = deferredRows.filter((row) => !row.isHiddenByMerchant);
+    const dated = historyDateYmd
+      ? visible.filter((row) => {
+          const stamp = row.scheduledAt || row.completedAt || row.createdAt;
+          const when = new Date(stamp);
+          return !Number.isNaN(when.getTime()) && toYmdLocal(when) === historyDateYmd;
+        })
+      : visible;
     if (historyFilter === 'done') {
-      return visible.filter((row) => row.status === 'done' && !isAutoCompletedBooking(row));
+      return dated.filter((row) => row.status === 'done' && !isAutoCompletedBooking(row));
     }
     if (historyFilter === 'cancelled') {
-      return visible.filter((row) => row.status === 'cancelled' || row.status === 'no_show');
+      return dated.filter((row) => row.status === 'cancelled' || row.status === 'no_show');
     }
-    return visible;
-  }, [deferredRows, historyFilter]);
+    return dated;
+  }, [deferredRows, historyFilter, historyDateYmd]);
 
   const visibleHistoryCount = useMemo(
     () => rows.filter((row) => !row.isHiddenByMerchant).length,
@@ -488,47 +496,82 @@ export function OwnerHistoryPanel({
       </Text>
 
       {mode !== 'reports' ? (
-        <View style={styles.historyFilterBar}>
-          <View style={styles.historyFilterRow}>
-            {historyFilterOptions.map((option) => {
-              const active = historyFilter === option.id;
-              return (
-                <Pressable
-                  key={option.id}
-                  onPress={() => setHistoryFilter(option.id)}
-                  style={[
-                    styles.historyFilterChip,
-                    {
-                      backgroundColor: active ? theme.accent : theme.bgElevated,
-                      borderColor: active ? theme.accent : theme.border,
-                    },
-                  ]}>
-                  <Text style={[styles.historyFilterText, { color: active ? theme.onAccent : theme.text }]}>
-                    {option.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+        <>
+          <View style={[styles.historyFilterBar, isRTL && styles.rowRtl]}>
+            <View style={[styles.historyFilterRow, isRTL && styles.rowRtl]}>
+              {historyFilterOptions.map((option) => {
+                const active = historyFilter === option.id;
+                return (
+                  <Pressable
+                    key={option.id}
+                    onPress={() => setHistoryFilter(option.id)}
+                    style={[
+                      styles.historyFilterChip,
+                      {
+                        backgroundColor: active ? theme.accent : theme.bgElevated,
+                        borderColor: active ? theme.accent : theme.border,
+                      },
+                    ]}>
+                    <Text style={[styles.historyFilterText, { color: active ? theme.onAccent : theme.text }]}>
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Pressable
+              onPress={onClearAllHistory}
+              disabled={visibleHistoryCount === 0}
+              accessibilityRole="button"
+              accessibilityLabel={t('owner_history_clear_btn')}
+              style={[
+                styles.clearHistoryBtn,
+                {
+                  borderColor: theme.danger,
+                  backgroundColor: theme.bgElevated,
+                  opacity: visibleHistoryCount === 0 ? 0.45 : 1,
+                },
+              ]}>
+              <FontAwesome name="trash-o" size={14} color={theme.danger} />
+              <Text style={[styles.clearHistoryBtnText, { color: theme.danger }]}>
+                {t('owner_history_clear_btn')}
+              </Text>
+            </Pressable>
           </View>
-          <Pressable
-            onPress={onClearAllHistory}
-            disabled={visibleHistoryCount === 0}
-            accessibilityRole="button"
-            accessibilityLabel={t('owner_history_clear_btn')}
-            style={[
-              styles.clearHistoryBtn,
-              {
-                borderColor: theme.danger,
-                backgroundColor: theme.bgElevated,
-                opacity: visibleHistoryCount === 0 ? 0.45 : 1,
-              },
-            ]}>
-            <FontAwesome name="trash-o" size={14} color={theme.danger} />
-            <Text style={[styles.clearHistoryBtnText, { color: theme.danger }]}>
-              {t('owner_history_clear_btn')}
-            </Text>
-          </Pressable>
-        </View>
+          <View style={[styles.historyDateBar, isRTL && styles.rowRtl]}>
+              <View style={styles.historyDatePicker}>
+                <BookingDatePicker
+                  compact
+                  valueYmd={historyDateYmd ?? toYmdLocal(new Date())}
+                  onChangeYmd={setHistoryDateYmd}
+                  locale={locale}
+                  label={t('owner_history_date_filter')}
+                  pickHint={t('book_date_pick_hint')}
+                  minimumDate={new Date('2020-01-01T00:00:00')}
+                  borderColor={theme.border}
+                  backgroundColor={theme.bgElevated}
+                  textColor={theme.text}
+                />
+              </View>
+              <Pressable
+                onPress={() => setHistoryDateYmd(null)}
+                disabled={!historyDateYmd}
+                accessibilityRole="button"
+                accessibilityLabel={historyDateYmd ? t('owner_history_clear_date') : t('owner_history_all_dates')}
+                style={[
+                  styles.allDatesBtn,
+                  {
+                    borderColor: historyDateYmd ? theme.accent : theme.border,
+                    backgroundColor: historyDateYmd ? theme.accentSoft : theme.bgElevated,
+                    opacity: historyDateYmd ? 1 : 0.7,
+                  },
+                ]}>
+                <Text style={[styles.allDatesBtnText, { color: historyDateYmd ? theme.accent : theme.text }]}>
+                  {historyDateYmd ? t('owner_history_clear_date') : t('owner_history_all_dates')}
+                </Text>
+              </Pressable>
+            </View>
+        </>
       ) : null}
 
       {mode !== 'history' ? (
@@ -732,6 +775,21 @@ export function OwnerHistoryPanel({
                   <Text style={[styles.meta, { color: theme.textMuted }]}>
                     {booking.customerName || booking.customerPhone} · {booking.carType}
                   </Text>
+                  <View
+                    style={[
+                      styles.sourceBadge,
+                      booking.bookingType === 'walk_in'
+                        ? { backgroundColor: theme.accentSoft, borderColor: theme.accent }
+                        : { backgroundColor: theme.bg, borderColor: theme.border },
+                    ]}>
+                    <Text
+                      style={[
+                        styles.sourceBadgeText,
+                        { color: booking.bookingType === 'walk_in' ? theme.accent : theme.text },
+                      ]}>
+                      {booking.bookingType === 'walk_in' ? t('booking_source_walk_in') : t('booking_source_app')}
+                    </Text>
+                  </View>
                 </View>
                 <HistoryCardMenu
                   open={menuOpen}
@@ -820,6 +878,34 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   historyFilterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, flexGrow: 1, flexShrink: 1 },
+  rowRtl: { flexDirection: 'row-reverse' },
+  historyDateBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    alignItems: 'flex-end',
+    marginBottom: 4,
+  },
+  historyDatePicker: { flexGrow: 1, flexShrink: 1, minWidth: 180, maxWidth: '100%' },
+  allDatesBtn: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    minHeight: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  allDatesBtnText: { fontSize: 13, fontWeight: '800' },
+  sourceBadge: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  sourceBadgeText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.2 },
   historyFilterChip: {
     borderWidth: 1,
     borderRadius: 999,

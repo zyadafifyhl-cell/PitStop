@@ -222,7 +222,9 @@ export default function MyBookingsScreen() {
         visible={eraseConfirmVisible}
         transparent
         animationType="fade"
-        onRequestClose={() => !erasing && setEraseConfirmVisible(false)}>
+        onRequestClose={() => {
+          if (!erasing) setEraseConfirmVisible(false);
+        }}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>{t('bookings_erase_history_title')}</Text>

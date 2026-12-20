@@ -9,6 +9,7 @@ import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
 import { bayOccupancyTone, isSlotFullError } from '@/lib/booking/bayCapacity';
 import { buildScheduledIso, toDateYmd } from '@/lib/booking/format';
+import { bookingsOccupyingSlot } from '@/lib/booking/slotOccupancy';
 import { createWalkInBooking } from '@/lib/booking/storage';
 import { buildSlotsForShopDate, type TimeSlotOption } from '@/lib/booking/shopSchedule';
 import { listSlotLocksForDay, lockSlot, unlockSlot, type SlotLock } from '@/lib/booking/slotLocks';
@@ -28,7 +29,7 @@ type Props = {
 
 export function BayScheduleBoard({ shop, extras, bookings, services, branchId, onCreated }: Props) {
   const theme = useAppTheme();
-  const { t, locale } = useI18n();
+  const { t, locale, isRTL } = useI18n();
   const [dateYmd, setDateYmd] = useState(toDateYmd(new Date()));
   const [walkInTime, setWalkInTime] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -136,6 +137,12 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
           <View style={styles.list}>
             {slots.map((slot) => {
               const locked = !!slot.lock;
+              const occupying = bookingsOccupyingSlot({
+                bookings,
+                dateYmd,
+                timeHm: slot.time,
+                branchId,
+              });
               const tone = bayOccupancyTone(slot.occupiedBays, slot.totalBays);
               const toneColor = locked
                 ? theme.warning
@@ -158,11 +165,12 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
                 <View
                   key={slot.time}
                   style={[
-                    styles.row,
+                    styles.slotCard,
                     locked
                       ? { borderColor: theme.warning, backgroundColor: theme.warningSoft }
                       : { borderColor: theme.border, backgroundColor: theme.bgElevated },
                   ]}>
+                <View style={[styles.row, isRTL && styles.rowRtl]}>
                   <Text style={[styles.time, { color: slot.isPast ? theme.textMuted : theme.text }]}>{slot.time}</Text>
                   <View style={[styles.pill, { backgroundColor: toneBg, borderColor: toneColor }]}>
                     {locked ? (
@@ -217,6 +225,37 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
                     <View style={styles.lockSpacer} />
                   )}
                 </View>
+                {occupying.length > 0 ? (
+                  <View style={[styles.slotCars, isRTL && styles.rowRtl]} accessibilityLabel={t('bay_slot_cars')}>
+                    {occupying.map((booking) => {
+                      const walkIn = booking.bookingType === 'walk_in';
+                      const plate = booking.carPlate?.trim();
+                      const label = plate || booking.customerName || booking.carType;
+                      return (
+                        <View
+                          key={booking.id}
+                          style={[
+                            styles.slotCarChip,
+                            walkIn
+                              ? { backgroundColor: theme.accentSoft, borderColor: theme.accent }
+                              : { backgroundColor: theme.bg, borderColor: theme.border },
+                          ]}>
+                          <Text style={[styles.slotCarText, { color: theme.text }]} numberOfLines={1}>
+                            {label}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.slotCarSource,
+                              { color: walkIn ? theme.accent : theme.textMuted },
+                            ]}>
+                            {walkIn ? t('booking_source_walk_in') : t('booking_source_app')}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+                </View>
               );
             })}
           </View>
@@ -238,17 +277,34 @@ export function BayScheduleBoard({ shop, extras, bookings, services, branchId, o
 
 const styles = StyleSheet.create({
   empty: { marginTop: 8, fontSize: 13, fontWeight: '600' },
-  listScroll: { maxHeight: 248, marginTop: 8 },
-  list: { gap: 4 },
+  listScroll: { maxHeight: 360, marginTop: 8 },
+  list: { gap: 6 },
+  slotCard: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    gap: 6,
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingVertical: 5,
-    paddingHorizontal: 8,
   },
+  rowRtl: { flexDirection: 'row-reverse' },
+  slotCars: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  slotCarChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    maxWidth: '100%',
+  },
+  slotCarText: { fontSize: 11, fontWeight: '800', maxWidth: 120 },
+  slotCarSource: { fontSize: 10, fontWeight: '800' },
   time: { width: 44, fontSize: 13, fontWeight: '800' },
   pill: {
     flex: 1,

@@ -252,7 +252,7 @@ create table if not exists public.bookings (
   service_name text,
   service_price_egp numeric(12,2) not null default 0,
   scheduled_at timestamptz not null,
-  status public.booking_status not null default 'pending',
+  status public.booking_status not null default 'confirmed',
   booking_type public.booking_type not null default 'app',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()

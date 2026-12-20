@@ -6,6 +6,7 @@ export type OwnerBusinessMode = 'service' | 'store';
 export type OwnerShellTabId = 'dashboard' | 'management' | 'operations' | 'products' | 'profile' | 'settings';
 
 export type OwnerNavIconId =
+  | 'home'
   | 'overview'
   | 'management'
   | 'management-store'

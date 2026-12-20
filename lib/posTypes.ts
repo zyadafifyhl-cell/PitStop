@@ -14,10 +14,39 @@ export type ShopExpenseCategory =
   | 'staff_wage'
   | 'tea_food'
   | 'maintenance'
+  | 'rent'
   | 'other';
 
-/** `today`, or a calendar month such as `month:2026-10`. */
-export type ShopAnalyticsTimeframe = 'today' | `month:${number}-${string}`;
+/** `today`, `week`, or a calendar month such as `month:2026-10`. */
+export type ShopAnalyticsTimeframe = 'today' | 'week' | `month:${number}-${string}`;
+
+export type FinanceTrendPoint = {
+  key: string;
+  label: string;
+  revenue: number;
+  expenses: number;
+};
+
+export type FinanceActivityKind = 'sale' | 'supplies' | 'payroll' | 'rent' | 'fee' | 'operations';
+
+export type FinanceActivityRow = {
+  id: string;
+  at?: string;
+  description: string;
+  category: FinanceActivityKind;
+  status: 'paid' | 'pending' | 'posted';
+  amount: number;
+  direction: 'in' | 'out';
+};
+
+export type FinanceReceivableRow = {
+  id: string;
+  kind: 'unpaid' | 'credit';
+  title: string;
+  subtitle?: string;
+  amount: number;
+  at?: string;
+};
 
 export type FinanceCardId = 'sales' | 'expenses' | 'payroll' | 'profit' | 'uncollected';
 
@@ -99,6 +128,7 @@ export type ShopFinancials = {
   accessorySales: number;
   rawMaterialPurchases: number;
   operatingExpenses: number;
+  rent: number;
   payrollAndAdvances: number;
   pitstopCommissions: number;
   pitstopFeesDue: number;
@@ -136,6 +166,7 @@ export type ShopAnalytics = {
   operatingExpenses: number;
   rawMaterials: number;
   operations: number;
+  rent: number;
   payroll: number;
   employeeCommissions: number;
   pitstopFees: number;
@@ -157,6 +188,7 @@ export const EMPTY_SHOP_ANALYTICS: ShopAnalytics = {
   operatingExpenses: 0,
   rawMaterials: 0,
   operations: 0,
+  rent: 0,
   payroll: 0,
   employeeCommissions: 0,
   pitstopFees: 0,
@@ -178,6 +210,7 @@ export const DEMO_SHOP_ANALYTICS: ShopAnalytics = {
   operatingExpenses: 940,
   rawMaterials: 620,
   operations: 320,
+  rent: 350,
   payroll: 1100,
   employeeCommissions: 180,
   pitstopFees: 196,
@@ -185,7 +218,7 @@ export const DEMO_SHOP_ANALYTICS: ShopAnalytics = {
   uncollected: 850,
   unpaidOrders: 600,
   pendingCredits: 250,
-  netProfit: 2044,
+  netProfit: 1694,
   usedFallbackRange: false,
   isDemo: true,
 };
@@ -196,6 +229,7 @@ export const EMPTY_SHOP_FINANCIALS: ShopFinancials = {
   accessorySales: 0,
   rawMaterialPurchases: 0,
   operatingExpenses: 0,
+  rent: 0,
   payrollAndAdvances: 0,
   pitstopCommissions: 0,
   pitstopFeesDue: 0,

@@ -208,8 +208,8 @@ export function MerchantNotificationsModal({
                           <Text style={[styles.rowTitle, { color: theme.text }]}>
                             {t('merchant_notif_booking_title')}
                           </Text>
-                          <View style={[styles.pendingChip, { backgroundColor: theme.warningSoft }]}>
-                            <Text style={[styles.pendingChipText, { color: theme.warning }]}>{t('store_order_status_pending')}</Text>
+                          <View style={[styles.pendingChip, { backgroundColor: theme.accentSoft }]}>
+                            <Text style={[styles.pendingChipText, { color: theme.accent }]}>{t('booking_progress_confirmed')}</Text>
                           </View>
                         </View>
                         <Text style={[styles.rowUser, { color: theme.text }]} numberOfLines={1}>

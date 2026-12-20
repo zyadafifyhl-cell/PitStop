@@ -5,6 +5,7 @@ import { Platform, StyleSheet, View, type ColorValue } from 'react-native';
 import { Tabs } from 'expo-router';
 
 import { CustomerNotificationsBell } from '@/components/customer/CustomerNotificationsBell';
+import { ShopAdminHeaderTitle } from '@/components/owner/ShopAdminHeaderTitle';
 import { FintechTabBar } from '@/components/ui/FintechTabBar';
 import { useClientOnlyValue } from '@/components/useClientOnlyValue';
 import { useCustomerAuth } from '@/context/CustomerAuthContext';
@@ -106,6 +107,7 @@ export default function TabLayout() {
         name="shop"
         options={{
           title: t('tab_shop'),
+          headerTitle: shop ? () => <ShopAdminHeaderTitle /> : t('tab_shop'),
           tabBarIcon: ({ color }) => <TabBarIcon name="briefcase" color={color} />,
           href: shop ? undefined : hasCustomerArea ? null : undefined,
         }}

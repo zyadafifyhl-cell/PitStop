@@ -307,8 +307,7 @@ export function buildOwnerReportHtml(params: {
       cancelledNoShowCount += 1;
     }
 
-    if (booking.status === 'pending') statusCount.pending += 1;
-    else if (booking.status === 'confirmed') statusCount.confirmed += 1;
+    if (booking.status === 'pending' || booking.status === 'confirmed') statusCount.confirmed += 1;
     else if (booking.status === 'done') statusCount.done += 1;
     else if (booking.status === 'cancelled') statusCount.cancelled += 1;
     else if (booking.status === 'no_show') statusCount.no_show += 1;

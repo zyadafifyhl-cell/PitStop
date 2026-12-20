@@ -19,6 +19,7 @@ import { toServiceDurationMinutes } from '@/lib/booking/bayCapacityConfig';
 import { formatBookingDateTime } from '@/lib/booking/format';
 import { formatEgp, normalizeBookingMoney } from '@/lib/booking/reporting';
 import { formatShopServicePrice } from '@/lib/booking/shopServicePrice';
+import { isSlotFullError } from '@/lib/booking/bayCapacity';
 import { createWalkInBooking, resolveCustomerIdByPhoneRemote } from '@/lib/booking/storage';
 import { createWalkInPosOrder, listShopCustomers } from '@/lib/posRepository';
 import { POS_CAR_TYPES, type PosCarType, type ShopPosCustomer } from '@/lib/posTypes';
@@ -268,7 +269,8 @@ export function WalkInBookingModal({
         serviceDurationMinutes: aggregated.serviceDurationMinutes,
         carPlate: plate.trim() || undefined,
         customerNotes: notes.trim() || undefined,
-        initialStatus: detailing ? 'in_progress' : 'done',
+        scheduledAt: new Date().toISOString(),
+        initialStatus: 'in_progress',
       });
 
       let posSaved = false;
@@ -305,6 +307,10 @@ export function WalkInBookingModal({
         posSaved ? t('walk_in_submit_success_body') : t('walk_in_pos_partial_fail'),
       );
     } catch (error) {
+      if (isSlotFullError(error)) {
+        Alert.alert(t('bay_walk_in_full'), t('book_slot_full_error'));
+        return;
+      }
       Alert.alert(
         t('walk_in_submit_fail_title'),
         logAndGetSafeErrorMessage(error, t, 'walkin.createBooking'),

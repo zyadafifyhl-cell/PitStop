@@ -15,12 +15,16 @@ do $$ begin
 exception when duplicate_object then null;
 end $$;
 
+alter type public.shop_type add value if not exists 'detailing_studio';
+
 do $$ begin
   create type public.booking_status as enum (
     'pending', 'confirmed', 'in_progress', 'done', 'cancelled', 'no_show'
   );
 exception when duplicate_object then null;
 end $$;
+
+alter type public.booking_status add value if not exists 'suspended_by_shop';
 
 do $$ begin
   create type public.booking_type as enum ('app', 'walk_in');
@@ -285,7 +289,7 @@ create table if not exists public.bookings (
   completed_at timestamptz,
   completion_type public.booking_completion_type,
   service_duration_minutes integer,
-  status public.booking_status not null default 'pending',
+  status public.booking_status not null default 'confirmed',
   cancellation_penalty_applied_egp numeric not null default 0
     check (cancellation_penalty_applied_egp >= 0),
   late_cancelled_at timestamptz,
@@ -790,7 +794,7 @@ create policy "Customers and shop staff can create bookings" on public.bookings
     or (
       auth.uid() is not null
       and customer_id = auth.uid()
-      and status = 'pending'::public.booking_status
+      and status = 'confirmed'::public.booking_status
       and booking_type::text = 'app'
     )
   );

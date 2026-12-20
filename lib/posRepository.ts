@@ -4,8 +4,11 @@ import { emitDataChange } from '@/lib/data/dataChanges';
 import {
     DEMO_SHOP_ANALYTICS,
     EMPTY_SHOP_ANALYTICS,
+    type FinanceActivityRow,
     type FinanceCardId,
     type FinanceDetailLine,
+    type FinanceReceivableRow,
+    type FinanceTrendPoint,
     type PayrollRecordType,
     type PeakHourBucket,
     type PeakWeekdayBucket,
@@ -141,7 +144,7 @@ export async function createWalkInPosOrder(input: {
 }): Promise<string> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase is not configured');
-  const { data, error } = await supabase.rpc('pos_create_walk_in_order', {
+  const rpcPayload = {
     p_shop_id: input.shopId,
     p_service_id: input.serviceId,
     p_price: input.price,
@@ -158,7 +161,12 @@ export async function createWalkInPosOrder(input: {
     })),
     p_booking_id: input.bookingId ?? null,
     p_payment_status: (input.remainingBalance ?? 0) > 0 ? 'unpaid' : 'paid',
-  });
+  };
+  let { data, error } = await supabase.rpc('pos_create_walk_in_order', rpcPayload);
+  if (error && (error.code === 'PGRST202' || String(error.message ?? '').includes('p_payment_status'))) {
+    const { p_payment_status: _paymentStatus, ...legacyPayload } = rpcPayload;
+    ({ data, error } = await supabase.rpc('pos_create_walk_in_order', legacyPayload));
+  }
   if (error || typeof data !== 'string') {
     throw error ?? new Error('Could not create POS order');
   }
@@ -319,6 +327,7 @@ function mapAnalytics(row: Record<string, unknown>, extras?: Partial<ShopAnalyti
     operatingExpenses: num(row.operatingExpenses),
     rawMaterials: num(row.rawMaterials),
     operations: num(row.operations),
+    rent: num(row.rent),
     payroll: num(row.payroll),
     employeeCommissions: num(row.employeeCommissions),
     pitstopFees: num(row.pitstopFees),
@@ -337,6 +346,7 @@ function isEmptyAnalytics(row: ShopAnalytics): boolean {
   return (
     row.totalSales === 0 &&
     row.operatingExpenses === 0 &&
+    row.rent === 0 &&
     row.payroll === 0 &&
     row.uncollected === 0 &&
     row.pitstopFees === 0
@@ -374,10 +384,50 @@ export function rangeForAnalyticsTimeframe(
     to.setDate(to.getDate() + 1);
     return { from, to };
   }
+  if (timeframe === 'week') {
+    const from = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const weekday = from.getDay();
+    const daysFromSaturday = (weekday + 1) % 7;
+    from.setDate(from.getDate() - daysFromSaturday);
+    const to = new Date(from);
+    to.setDate(to.getDate() + 7);
+    return { from, to };
+  }
   const monthStart = monthTimeframeDate(timeframe) ?? new Date(now.getFullYear(), now.getMonth(), 1);
   return {
     from: monthStart,
     to: new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 1),
+  };
+}
+
+async function fetchRentTotal(shopId: string, fromIso: string, toIso: string): Promise<number> {
+  const supabase = getSupabase();
+  if (!supabase) return 0;
+  const { data } = await supabase
+    .from('shop_expenses')
+    .select('amount, created_at, recorded_at, category')
+    .eq('shop_id', shopId)
+    .eq('category', 'rent');
+  const from = new Date(fromIso);
+  const to = new Date(toIso);
+  return ((data ?? []) as Array<{ amount?: number; created_at?: string; recorded_at?: string }>).reduce((sum, row) => {
+    const at = new Date(String(row.created_at ?? row.recorded_at ?? ''));
+    if (Number.isNaN(at.getTime()) || at < from || at >= to) return sum;
+    return sum + num(row.amount);
+  }, 0);
+}
+
+function withRent(analytics: ShopAnalytics, rent: number): ShopAnalytics {
+  const alreadyCounted = analytics.rent > 0 && Math.abs(analytics.rent - rent) < 0.01;
+  const nextRent = rent || analytics.rent;
+  if (alreadyCounted) return { ...analytics, rent: nextRent };
+  const profitWithoutRent =
+    analytics.totalSales - analytics.operatingExpenses - analytics.payroll - analytics.pitstopFees;
+  const rentAlreadyInProfit = Math.abs(analytics.netProfit - (profitWithoutRent - nextRent)) < 0.05;
+  return {
+    ...analytics,
+    rent: nextRent,
+    netProfit: rentAlreadyInProfit ? analytics.netProfit : analytics.netProfit - nextRent,
   };
 }
 
@@ -391,7 +441,8 @@ async function fetchShopAnalyticsRange(shopId: string, fromIso: string, toIso: s
   });
   if (!error && data && typeof data === 'object') {
     const mapped = mapAnalytics(data as Record<string, unknown>);
-    return overlayDetailingBalances(shopId, fromIso, toIso, mapped);
+    const withBalances = await overlayDetailingBalances(shopId, fromIso, toIso, mapped);
+    return withRent(withBalances, await fetchRentTotal(shopId, fromIso, toIso));
   }
   return fetchShopAnalyticsFallback(shopId, fromIso, toIso);
 }
@@ -512,6 +563,7 @@ async function fetchShopAnalyticsFallback(shopId: string, fromIso: string, toIso
   const operations = inRange
     .filter((row) => ['utilities', 'tea_food', 'maintenance', 'other'].includes(String(row.category)))
     .reduce((sum, row) => sum + num(row.amount), 0);
+  const rent = inRange.filter((row) => row.category === 'rent').reduce((sum, row) => sum + num(row.amount), 0);
   const staffExpenses = inRange
     .filter((row) => ['staff_advance', 'staff_wage', 'labor_advance'].includes(String(row.category)))
     .reduce((sum, row) => sum + num(row.amount), 0);
@@ -540,6 +592,7 @@ async function fetchShopAnalyticsFallback(shopId: string, fromIso: string, toIso
     operatingExpenses: rawMaterials + operations,
     rawMaterials,
     operations,
+    rent,
     payroll,
     employeeCommissions,
     pitstopFees,
@@ -547,7 +600,7 @@ async function fetchShopAnalyticsFallback(shopId: string, fromIso: string, toIso
     uncollected: unpaidOrders + pendingCredits,
     unpaidOrders,
     pendingCredits,
-    netProfit: totalSales - (rawMaterials + operations) - payroll - pitstopFees,
+    netProfit: totalSales - (rawMaterials + operations) - payroll - rent - pitstopFees,
     usedFallbackRange: false,
     isDemo: false,
   };
@@ -592,6 +645,7 @@ export async function fetchShopFinancials(
     accessorySales: row.accessorySales,
     rawMaterialPurchases: row.rawMaterials,
     operatingExpenses: row.operations,
+    rent: row.rent,
     payrollAndAdvances: row.payroll,
     pitstopCommissions: row.pitstopFees,
     pitstopFeesDue: row.pitstopFeesDue,
@@ -715,7 +769,7 @@ export async function fetchFinanceCardDetails(
       .from('shop_expenses')
       .select('id, category, item_name, title, amount, created_at, recorded_at')
       .eq('shop_id', shopId)
-      .in('category', ['raw_materials', 'utilities', 'tea_food', 'maintenance', 'other'])
+      .in('category', ['raw_materials', 'utilities', 'tea_food', 'maintenance', 'rent', 'other'])
       .order('recorded_at', { ascending: false })
       .limit(120);
     return ((data ?? []) as Record<string, unknown>[])
@@ -820,4 +874,268 @@ export function employeePayDefaults(employee: DbBranchEmployee): {
     commissionRate: String(employee.commission_rate ?? 0),
     monthlySalary: String(employee.monthly_salary ?? 0),
   };
+}
+
+function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function inRange(at: Date, from: Date, to: Date): boolean {
+  return !Number.isNaN(at.getTime()) && at >= from && at < to;
+}
+
+export async function fetchFinanceTrend(
+  shopId: string,
+  fromIso: string,
+  toIso: string,
+  mode: 'weekly' | 'monthly',
+  locale: 'en' | 'ar' = 'en',
+): Promise<FinanceTrendPoint[]> {
+  const supabase = getSupabase();
+  const from = new Date(fromIso);
+  const to = new Date(toIso);
+  const points: FinanceTrendPoint[] = [];
+
+  if (mode === 'weekly') {
+    const cursor = new Date(from);
+    while (cursor < to && points.length < 14) {
+      const next = new Date(cursor);
+      next.setDate(next.getDate() + 1);
+      points.push({
+        key: dayKey(cursor),
+        label: new Intl.DateTimeFormat(locale === 'ar' ? 'ar-EG' : 'en-US', { weekday: 'short' }).format(cursor),
+        revenue: 0,
+        expenses: 0,
+      });
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  } else {
+    const cursor = new Date(from.getFullYear(), from.getMonth(), 1);
+    while (cursor < to && points.length < 8) {
+      const next = new Date(cursor);
+      next.setDate(next.getDate() + 7);
+      points.push({
+        key: dayKey(cursor),
+        label: `${cursor.getDate()}`,
+        revenue: 0,
+        expenses: 0,
+      });
+      cursor.setDate(cursor.getDate() + 7);
+    }
+  }
+
+  if (!supabase || points.length === 0) return points;
+
+  const [ordersRes, bookingsRes, expensesRes, payrollRes] = await Promise.all([
+    supabase
+      .from('pos_orders')
+      .select('source, price, total_amount, payment_status, deposit_paid, created_at, status, pitstop_commission')
+      .eq('shop_id', shopId)
+      .eq('status', 'completed')
+      .gte('created_at', fromIso)
+      .lt('created_at', toIso),
+    supabase
+      .from('bookings')
+      .select('final_amount_paid_egp, service_price_egp, total_price, platform_fee_egp, scheduled_at, status, booking_type')
+      .eq('shop_id', shopId)
+      .eq('booking_type', 'app')
+      .in('status', ['done', 'confirmed', 'in_progress'])
+      .gte('scheduled_at', fromIso)
+      .lt('scheduled_at', toIso),
+    supabase.from('shop_expenses').select('amount, category, created_at, recorded_at').eq('shop_id', shopId),
+    supabase
+      .from('employee_payroll_records')
+      .select('amount, date, type')
+      .eq('shop_id', shopId)
+      .gte('date', fromIso.slice(0, 10))
+      .lt('date', toIso.slice(0, 10)),
+  ]);
+
+  const bucketIndex = (at: Date) => {
+    if (mode === 'weekly') {
+      const key = dayKey(at);
+      return points.findIndex((point) => point.key === key);
+    }
+    const start = new Date(from.getFullYear(), from.getMonth(), 1);
+    const diffDays = Math.floor((at.getTime() - start.getTime()) / 86400000);
+    return Math.min(points.length - 1, Math.max(0, Math.floor(diffDays / 7)));
+  };
+
+  for (const row of (ordersRes.data ?? []) as Record<string, unknown>[]) {
+    const at = new Date(String(row.created_at ?? ''));
+    if (!inRange(at, from, to)) continue;
+    const index = bucketIndex(at);
+    if (index < 0) continue;
+    const collected =
+      num(row.deposit_paid) > 0
+        ? num(row.deposit_paid)
+        : row.payment_status === 'paid'
+          ? num(row.total_amount) || num(row.price)
+          : 0;
+    points[index].revenue += collected;
+    points[index].expenses += num(row.pitstop_commission);
+  }
+
+  for (const row of (bookingsRes.data ?? []) as Record<string, unknown>[]) {
+    const at = new Date(String(row.scheduled_at ?? ''));
+    if (!inRange(at, from, to)) continue;
+    const index = bucketIndex(at);
+    if (index < 0) continue;
+    points[index].revenue += num(row.final_amount_paid_egp) || num(row.service_price_egp) || num(row.total_price);
+    points[index].expenses += num(row.platform_fee_egp);
+  }
+
+  for (const row of (expensesRes.data ?? []) as Record<string, unknown>[]) {
+    const at = new Date(String(row.created_at ?? row.recorded_at ?? ''));
+    if (!inRange(at, from, to)) continue;
+    const index = bucketIndex(at);
+    if (index < 0) continue;
+    points[index].expenses += num(row.amount);
+  }
+
+  for (const row of (payrollRes.data ?? []) as Record<string, unknown>[]) {
+    const at = new Date(String(row.date ?? ''));
+    if (!inRange(at, from, to)) continue;
+    const index = bucketIndex(at);
+    if (index < 0) continue;
+    points[index].expenses += num(row.amount);
+  }
+
+  return points;
+}
+
+export async function fetchFinanceActivity(
+  shopId: string,
+  fromIso: string,
+  toIso: string,
+): Promise<FinanceActivityRow[]> {
+  const supabase = getSupabase();
+  if (!supabase) return [];
+  const from = new Date(fromIso);
+  const to = new Date(toIso);
+
+  const [ordersRes, expensesRes, payrollRes, bookingsRes] = await Promise.all([
+    supabase
+      .from('pos_orders')
+      .select('id, source, price, total_amount, created_at, payment_status, status')
+      .eq('shop_id', shopId)
+      .eq('status', 'completed')
+      .gte('created_at', fromIso)
+      .lt('created_at', toIso)
+      .order('created_at', { ascending: false })
+      .limit(40),
+    supabase
+      .from('shop_expenses')
+      .select('id, category, item_name, title, amount, created_at, recorded_at')
+      .eq('shop_id', shopId)
+      .order('recorded_at', { ascending: false })
+      .limit(80),
+    supabase
+      .from('employee_payroll_records')
+      .select('id, type, amount, date, notes')
+      .eq('shop_id', shopId)
+      .gte('date', fromIso.slice(0, 10))
+      .lt('date', toIso.slice(0, 10))
+      .order('date', { ascending: false })
+      .limit(40),
+    supabase
+      .from('bookings')
+      .select('id, platform_fee_egp, scheduled_at, service_name, status, booking_type')
+      .eq('shop_id', shopId)
+      .eq('booking_type', 'app')
+      .in('status', ['done', 'confirmed', 'in_progress'])
+      .gte('scheduled_at', fromIso)
+      .lt('scheduled_at', toIso)
+      .order('scheduled_at', { ascending: false })
+      .limit(40),
+  ]);
+
+  const sales: FinanceActivityRow[] = ((ordersRes.data ?? []) as Record<string, unknown>[]).map((row) => ({
+    id: `sale:${row.id}`,
+    at: isoOrUndefined(row.created_at),
+    description: row.source === 'walk_in' ? 'walk_in' : 'app',
+    category: 'sale',
+    status: row.payment_status === 'unpaid' ? 'pending' : 'paid',
+    amount: money(row, 'total_amount', 'price'),
+    direction: 'in',
+  }));
+
+  const expenses: FinanceActivityRow[] = ((expensesRes.data ?? []) as Record<string, unknown>[])
+    .filter((row) => inRange(new Date(String(row.created_at ?? row.recorded_at ?? '')), from, to))
+    .map((row) => {
+      const category = String(row.category ?? 'other');
+      const kind: FinanceActivityRow['category'] =
+        category === 'rent'
+          ? 'rent'
+          : ['staff_advance', 'staff_wage', 'labor_advance'].includes(category)
+            ? 'payroll'
+            : category === 'raw_materials'
+              ? 'supplies'
+              : 'operations';
+      return {
+        id: `exp:${row.id}`,
+        at: isoOrUndefined(row.recorded_at ?? row.created_at),
+        description: String(row.item_name || row.title || category),
+        category: kind,
+        status: 'posted' as const,
+        amount: num(row.amount),
+        direction: 'out' as const,
+      };
+    });
+
+  const payroll: FinanceActivityRow[] = ((payrollRes.data ?? []) as Record<string, unknown>[]).map((row) => ({
+    id: `pay:${row.id}`,
+    at: isoOrUndefined(row.date),
+    description: String(row.type || 'payroll'),
+    category: 'payroll',
+    status: 'posted',
+    amount: num(row.amount),
+    direction: 'out',
+  }));
+
+  const fees: FinanceActivityRow[] = ((bookingsRes.data ?? []) as Record<string, unknown>[])
+    .filter((row) => num(row.platform_fee_egp) > 0)
+    .map((row) => ({
+      id: `fee:${row.id}`,
+      at: isoOrUndefined(row.scheduled_at),
+      description: String(row.service_name || 'PitStop fee'),
+      category: 'fee' as const,
+      status: 'posted' as const,
+      amount: num(row.platform_fee_egp),
+      direction: 'out' as const,
+    }));
+
+  return [...sales, ...expenses, ...payroll, ...fees]
+    .sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
+    .slice(0, 24);
+}
+
+export async function fetchFinanceReceivables(shopId: string): Promise<FinanceReceivableRow[]> {
+  const lines = await fetchFinanceCardDetails(shopId, 'uncollected', new Date(0).toISOString(), new Date().toISOString());
+  return lines.map((line) => ({
+    id: line.id,
+    kind: line.id.startsWith('credit:') ? 'credit' : 'unpaid',
+    title: line.title,
+    subtitle: line.subtitle,
+    amount: line.amount,
+    at: line.at,
+  }));
+}
+
+export async function markFinanceReceivablePaid(row: FinanceReceivableRow): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase is not configured');
+  if (row.kind === 'credit') {
+    const id = row.id.startsWith('credit:') ? row.id.slice(7) : row.id;
+    const { error } = await supabase.from('customer_credits').update({ status: 'settled', amount_due: 0 }).eq('id', id);
+    if (error) throw error;
+  } else {
+    const id = row.id.startsWith('unpaid:') ? row.id.slice(7) : row.id;
+    const { error } = await supabase
+      .from('pos_orders')
+      .update({ payment_status: 'paid', remaining_balance: 0 })
+      .eq('id', id);
+    if (error) throw error;
+  }
+  emitDataChange('finance');
 }

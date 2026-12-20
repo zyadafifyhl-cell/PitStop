@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { registerCouponUsageRemote } from '@/lib/booking/couponRepository';
 import { formatBookingDateTime } from '@/lib/booking/format';
 import { deductMerchantLoyaltyPointsRemote } from '@/lib/booking/merchantLoyaltyRepository';
-import { cancelBookingReminders } from '@/lib/booking/bookingReminders';
+import { cancelBookingReminders, scheduleBookingReminders } from '@/lib/booking/bookingReminders';
 import {
   handleBookingCompleted,
   handleBookingConfirmed,
@@ -28,6 +28,7 @@ import {
   validateOfferForBooking,
 } from '@/lib/booking/offerRepository';
 import { checkSlotAvailability, isSlotFullError, SlotFullError } from '@/lib/booking/bayCapacity';
+import { SLOT_GRID_MINUTES } from '@/lib/booking/bayCapacityConfig';
 import type { Booking, BookingCompletionType, BookingStatus, BookingType } from '@/lib/booking/types';
 import {
   resolveDefaultBranchIdForShop,
@@ -57,19 +58,18 @@ async function withRemoteTimeout<T>(promise: PromiseLike<T>, fallback: T): Promi
   }
 }
 
-async function fetchBookingsForPhoneRemote(phone: string): Promise<Booking[] | null> {
+async function fetchBookingsForPhoneRemote(phone: string, customerId?: string): Promise<Booking[] | null> {
   const supabase = getSupabase();
   if (!supabase) return null;
 
   const phoneVariants = phoneLookupVariants(phone);
-  const response = await withRemoteTimeout(
-    supabase
-      .from('bookings')
-      .select('*')
-      .in('customer_phone', phoneVariants.length ? phoneVariants : [phone])
-      .order('scheduled_at', { ascending: false }),
-    null,
-  );
+  let query = supabase.from('bookings').select('*').order('scheduled_at', { ascending: false });
+  if (customerId && isUuid(customerId)) {
+    query = query.eq('customer_id', customerId);
+  } else {
+    query = query.in('customer_phone', phoneVariants.length ? phoneVariants : [phone]);
+  }
+  const response = await withRemoteTimeout(query, null);
   if (!response || response.error || !response.data) return null;
   return (response.data as BookingRow[]).map(mapBookingRow);
 }
@@ -401,9 +401,14 @@ function buildBookingInsertRow(
     scheduled_at: input.scheduledAt,
     status: params.status,
   };
-  if (input.serviceDurationMinutes != null) {
-    row.service_duration_minutes = Math.max(5, Math.round(input.serviceDurationMinutes));
-  }
+  row.service_duration_minutes = Math.max(
+    5,
+    Math.round(
+      input.serviceDurationMinutes && input.serviceDurationMinutes > 0
+        ? input.serviceDurationMinutes
+        : SLOT_GRID_MINUTES,
+    ),
+  );
   if (params.status === 'in_progress') {
     const startedAt = new Date().toISOString();
     const duration = resolveBookingDurationMinutes(input);
@@ -444,7 +449,7 @@ export async function listBookingsForShop(shopId: string): Promise<Booking[]> {
 }
 
 export async function listBookingsForPhone(phone: string, customerId?: string): Promise<Booking[]> {
-  const remoteRows = await fetchBookingsForPhoneRemote(phone);
+  const remoteRows = await fetchBookingsForPhoneRemote(phone, customerId);
   const hiddenIds = await loadHiddenCustomerBookingIds(phone, customerId);
   return sortBookingsByScheduledAtDesc(
     (remoteRows ?? []).filter((row) => !row.isHiddenByCustomer && !hiddenIds.has(row.id)),
@@ -472,23 +477,29 @@ export function pickNextUpcomingBooking(bookings: Booking[], now = Date.now()): 
 }
 
 /** Fetch the single closest upcoming booking for the Home card from Supabase. */
-export async function fetchNextUpcomingBookingForPhone(phone: string, now = Date.now()): Promise<Booking | null> {
+export async function fetchNextUpcomingBookingForPhone(
+  phone: string,
+  now = Date.now(),
+  customerId?: string,
+): Promise<Booking | null> {
   const nowIso = new Date(now).toISOString();
   const supabase = getSupabase();
 
   if (supabase) {
     const phoneVariants = phoneLookupVariants(phone);
-    const response = await withRemoteTimeout(
-      supabase
-        .from('bookings')
-        .select('*')
-        .in('customer_phone', phoneVariants.length ? phoneVariants : [phone])
-        .in('status', ['pending', 'confirmed'])
-        .gte('scheduled_at', nowIso)
-        .order('scheduled_at', { ascending: true })
-        .limit(1),
-      null,
-    );
+    let query = supabase
+      .from('bookings')
+      .select('*')
+      .in('status', ['pending', 'confirmed'])
+      .gte('scheduled_at', nowIso)
+      .order('scheduled_at', { ascending: true })
+      .limit(1);
+    if (customerId && isUuid(customerId)) {
+      query = query.eq('customer_id', customerId);
+    } else {
+      query = query.in('customer_phone', phoneVariants.length ? phoneVariants : [phone]);
+    }
+    const response = await withRemoteTimeout(query, null);
 
     if (response && !response.error && response.data?.length) {
       const candidate = applyVirtualBookingLifecycle(mapBookingRow(response.data[0] as BookingRow), now);
@@ -499,17 +510,22 @@ export async function fetchNextUpcomingBookingForPhone(phone: string, now = Date
   return null;
 }
 
-export async function getBookingForCustomer(bookingId: string, phone: string): Promise<Booking | null> {
+export async function getBookingForCustomer(
+  bookingId: string,
+  phone: string,
+  customerId?: string,
+): Promise<Booking | null> {
   const supabase = getSupabase();
   if (supabase && isUuid(bookingId)) {
     const { data, error } = await supabase.from('bookings').select('*').eq('id', bookingId).maybeSingle();
     if (!error && data) {
       const booking = applyVirtualBookingLifecycle(mapBookingRow(data as BookingRow));
       const phoneMatches = phoneLookupVariants(phone).includes(booking.customerPhone);
-      if (phoneMatches || !booking.customerPhone) return booking;
+      const customerMatches = !!customerId && booking.customerId === customerId;
+      if (customerMatches || phoneMatches || !booking.customerPhone) return booking;
     }
   }
-  const rows = await fetchBookingsForPhoneRemote(phone);
+  const rows = await fetchBookingsForPhoneRemote(phone, customerId);
   return (rows ?? []).find((row) => row.id === bookingId) ?? null;
 }
 
@@ -518,10 +534,17 @@ export async function createBooking(
   options?: CreateBookingOptions,
 ): Promise<Booking> {
   const bookingType = options?.bookingType ?? input.bookingType ?? 'app';
-  const initialStatus = options?.initialStatus ?? 'pending';
+  const initialStatus =
+    bookingType === 'app' ? 'confirmed' : (options?.initialStatus ?? 'confirmed');
   let branchId = input.branchId ? await resolveBranchIdForRemote(input.shopId, input.branchId) : undefined;
   if (!branchId) {
     branchId = (await resolveDefaultBranchIdForShop(input.shopId)) ?? undefined;
+  }
+  if (!branchId) {
+    throw new Error('Branch is required to reserve a bay');
+  }
+  if (bookingType === 'app' && !isUuid(input.customerId)) {
+    throw new Error('Customer account is required');
   }
   const baseServicePriceEgp = Math.max(
     0,
@@ -601,13 +624,13 @@ export async function createBooking(
 
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase is not configured');
-  if (branchId && initialStatus !== 'cancelled' && initialStatus !== 'done' && initialStatus !== 'no_show') {
+  if (initialStatus !== 'cancelled' && initialStatus !== 'done' && initialStatus !== 'no_show') {
     const availability = await checkSlotAvailability(
       branchId,
       input.scheduledAt,
       input.serviceDurationMinutes && input.serviceDurationMinutes > 0
         ? input.serviceDurationMinutes
-        : undefined,
+        : SLOT_GRID_MINUTES,
     );
     if (!availability.is_available) {
       throw new SlotFullError();
@@ -661,6 +684,16 @@ export async function createBooking(
     }
   }
   await notifyWashOwnerBooking(created, 'new_booking', options);
+  if (created.status === 'confirmed' && created.bookingType !== 'walk_in') {
+    await handleBookingConfirmed({ booking: created });
+    await scheduleBookingReminders({
+      bookingId: created.id,
+      shopId: created.shopId,
+      customerId: created.customerId,
+      customerPhone: created.customerPhone,
+      scheduledAt: created.scheduledAt,
+    }).catch(() => undefined);
+  }
   if (isUuid(created.customerId) && created.customerId === input.customerId) {
     try {
       const attached = await attachOutstandingPenaltyToBooking(created.id);
@@ -721,7 +754,10 @@ export async function createWalkInBooking(input: WalkInBookingInput): Promise<Bo
       serviceId: input.serviceId,
       serviceName: input.serviceName,
       serviceNameAr: input.serviceNameAr,
-      serviceDurationMinutes: input.serviceDurationMinutes,
+      serviceDurationMinutes:
+        input.serviceDurationMinutes && input.serviceDurationMinutes > 0
+          ? input.serviceDurationMinutes
+          : SLOT_GRID_MINUTES,
       servicePriceEgp: input.servicePriceEgp,
       customerNotes: input.customerNotes?.trim() || undefined,
       bookingType: 'walk_in',
@@ -801,6 +837,31 @@ export async function updateBookingStatus(
     await notifyCustomerCarReady(updated);
   }
 
+  return updated;
+}
+
+export async function rescheduleBooking(booking: Booking, scheduledAt: string): Promise<Booking | null> {
+  const supabase = getSupabase();
+  if (!supabase || !isUuid(booking.id)) return null;
+  const { data, error } = await supabase
+    .from('bookings')
+    .update({ scheduled_at: scheduledAt })
+    .eq('id', booking.id)
+    .select('*')
+    .maybeSingle();
+  if (error || !data) {
+    if (isSlotFullError(error)) throw new SlotFullError();
+    return null;
+  }
+  const updated = mapBookingRow(data as BookingRow);
+  emitDataChange('bookings');
+  await scheduleBookingReminders({
+    bookingId: updated.id,
+    shopId: updated.shopId,
+    customerId: updated.customerId,
+    customerPhone: updated.customerPhone,
+    scheduledAt: updated.scheduledAt,
+  }).catch(() => undefined);
   return updated;
 }
 
@@ -957,25 +1018,33 @@ export function pickPrimaryOutstandingPenaltyBooking(bookings: Booking[]): Booki
   );
 }
 
-export async function listOutstandingPenaltyBookingsForPhone(phone: string): Promise<Booking[]> {
+export async function listOutstandingPenaltyBookingsForPhone(
+  phone: string,
+  customerId?: string,
+): Promise<Booking[]> {
   const supabase = getSupabase();
   if (supabase) {
     const phoneVariants = phoneLookupVariants(phone);
-    const { data, error } = await supabase
+    let query = supabase
       .from('bookings')
       .select('*')
-      .in('customer_phone', phoneVariants.length ? phoneVariants : [phone])
       .gt('penalty_fee', 0)
       .eq('penalty_paid', false)
       .neq('dispute_status', 'waived')
       .order('no_show_marked_at', { ascending: false, nullsFirst: false })
       .order('scheduled_at', { ascending: false });
+    if (customerId && isUuid(customerId)) {
+      query = query.eq('customer_id', customerId);
+    } else {
+      query = query.in('customer_phone', phoneVariants.length ? phoneVariants : [phone]);
+    }
+    const { data, error } = await query;
     if (!error && data) {
       return (data as BookingRow[]).map(mapBookingRow).filter(isOutstandingPenaltyBooking);
     }
   }
 
-  const rows = await listBookingsForPhone(phone);
+  const rows = await listBookingsForPhone(phone, customerId);
   return rows.filter(isOutstandingPenaltyBooking);
 }
 
@@ -1004,10 +1073,10 @@ export async function markBookingNoShow(
   if (fetchError) throw new Error(fetchError.message);
   const mapped = data ? mapBookingRow(data as BookingRow) : fallback ? {
     ...fallback,
-    status: 'no_show',
+    status: 'no_show' as const,
     penaltyFee: NO_SHOW_PENALTY_EGP,
     penaltyPaid: false,
-    disputeStatus: 'none',
+    disputeStatus: 'none' as const,
   } : null;
   if (mapped) emitDataChange('bookings', 'finance');
   return mapped;
@@ -1144,7 +1213,7 @@ export async function clearCustomerBookingHistory(input: {
   phone: string;
   customerId?: string;
 }): Promise<void> {
-  const rows = ((await fetchBookingsForPhoneRemote(input.phone)) ?? []).map((row) =>
+  const rows = ((await fetchBookingsForPhoneRemote(input.phone, input.customerId)) ?? []).map((row) =>
     applyVirtualBookingLifecycle(row),
   );
   const historyCutoff = Date.now() - 60 * 60 * 1000;

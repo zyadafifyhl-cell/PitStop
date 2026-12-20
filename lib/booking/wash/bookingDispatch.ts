@@ -105,7 +105,7 @@ export async function filterPendingQueueBookingsForStaff<T extends { status: str
   const operational = await filterOperationalBookingsForStaff(staff, bookings);
   const now = Date.now();
   return operational.filter((row) => {
-    if (row.status !== 'pending') return false;
+    if (row.status !== 'pending' && row.status !== 'confirmed') return false;
     const scheduledAt = (row as { scheduledAt?: string }).scheduledAt;
     if (!scheduledAt) return true;
     const scheduledMs = new Date(scheduledAt).getTime();

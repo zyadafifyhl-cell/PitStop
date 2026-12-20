@@ -107,3 +107,15 @@ export function occupancyForSlot(input: {
 }): SlotOccupancy {
   return occupancyFromPeak(countBookingsInSlot(input), input.totalBays);
 }
+
+/** Active bookings whose service window overlaps this 30-minute Live Day slot. */
+export function bookingsOccupyingSlot<T extends OccupyingBooking>(input: {
+  bookings: T[];
+  dateYmd: string;
+  timeHm: string;
+  branchId?: string;
+}): T[] {
+  const slotMs = slotStartLocalMs(input.dateYmd, input.timeHm);
+  if (slotMs == null) return [];
+  return input.bookings.filter((booking) => bookingOverlapsBlock(booking, slotMs, input.branchId));
+}

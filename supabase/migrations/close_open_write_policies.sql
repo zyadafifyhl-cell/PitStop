@@ -31,7 +31,7 @@ create policy "Customers and shop staff can create bookings"
     or (
       auth.uid() is not null
       and customer_id = auth.uid()
-      and status = 'pending'::public.booking_status
+      and status = 'confirmed'::public.booking_status
       and booking_type::text = 'app'
     )
   );

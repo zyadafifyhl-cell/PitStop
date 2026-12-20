@@ -103,7 +103,7 @@ export async function computeWashAnalytics(
 
   const todayBookings = selectTodayShopBookings(shopBookings, undefined, now).length;
 
-  const pendingRequests = shopBookings.filter((b) => b.status === 'pending').length;
+  const pendingRequests = shopBookings.filter((b) => b.status === 'in_progress').length;
 
   const monthlyRevenue = shopBookings
     .filter((b) => {

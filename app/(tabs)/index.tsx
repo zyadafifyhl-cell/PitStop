@@ -665,15 +665,15 @@ export default function HomeScreen() {
     }
 
     const [upcoming, balance, outstandingPenalties] = await Promise.all([
-      fetchNextUpcomingBookingForPhone(customer.phone),
+      fetchNextUpcomingBookingForPhone(customer.phone, Date.now(), customer.id),
       getMyPenaltyBalance().catch(() => EMPTY_PENALTY_BALANCE),
-      listOutstandingPenaltyBookingsForPhone(customer.phone).catch(() => []),
+      listOutstandingPenaltyBookingsForPhone(customer.phone, customer.id).catch(() => []),
     ]);
     setNextBookingSnapshot(upcoming);
     setPenaltyBalance(balance);
     setPenaltyBookings(outstandingPenalties);
     setNowMs(Date.now());
-  }, [customer?.phone]);
+  }, [customer?.id, customer?.phone]);
 
   const refreshActiveVehicle = useCallback(async () => {
     if (!customer?.id || isGuest) {

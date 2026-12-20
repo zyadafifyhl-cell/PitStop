@@ -70,28 +70,32 @@ export function OwnerProfileHeader({
         {onOpenSettings ? (
           <Pressable
             onPress={onOpenSettings}
-            style={[styles.notifBtn, styles.settingsBtn, { backgroundColor: theme.card, borderColor: theme.border }]}
-            accessibilityLabel={settingsLabel}>
+            accessibilityRole="button"
+            accessibilityLabel={settingsLabel}
+            style={({ pressed, hovered }) => [
+              styles.headerIconBtn,
+              styles.settingsBtn,
+              {
+                backgroundColor: pressed || hovered ? theme.bgElevated : theme.card,
+                borderColor: theme.border,
+              },
+            ]}>
             <FontAwesome name="cog" size={16} color={theme.text} />
           </Pressable>
         ) : null}
         {onOpenNotifications ? (
           <Pressable
             onPress={onOpenNotifications}
-            style={({ pressed }) => [
-              styles.notifBtn,
+            accessibilityRole="button"
+            accessibilityLabel={notificationsLabel}
+            style={({ pressed, hovered }) => [
+              styles.headerIconBtn,
               {
-                backgroundColor: notificationCount > 0 ? 'rgba(30, 90, 230, 0.20)' : theme.card,
-                borderColor: notificationCount > 0 ? 'rgba(96, 165, 250, 0.55)' : theme.border,
-                transform: [{ scale: pressed ? 0.96 : 1 }],
+                backgroundColor: pressed || hovered ? theme.bgElevated : theme.card,
+                borderColor: theme.border,
               },
-            ]}
-            accessibilityLabel={notificationsLabel}>
-            <FontAwesome
-              name={notificationCount > 0 ? 'bell' : 'bell-o'}
-              size={17}
-              color={notificationCount > 0 ? theme.accent : theme.textMuted}
-            />
+            ]}>
+            <FontAwesome name="bell-o" size={16} color={theme.text} />
             {notificationCount > 0 ? (
               <View style={styles.notifBadge}>
                 <Text style={styles.notifBadgeText}>
@@ -168,7 +172,7 @@ const styles = StyleSheet.create({
     minHeight: COVER_MIN_HEIGHT,
     maxHeight: COVER_MAX_HEIGHT,
   },
-  notifBtn: {
+  headerIconBtn: {
     position: 'absolute',
     right: 12,
     top: 12,

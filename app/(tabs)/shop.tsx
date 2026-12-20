@@ -50,8 +50,11 @@ import { promptMerchantNoShowOverride } from '@/lib/booking/merchantBookingOverr
 import { useShopAuth } from '@/context/ShopAuthContext';
 import { useAppSignOut } from '@/lib/auth/useAppSignOut';
 import { showCustomConfirm } from '@/lib/ui/CustomConfirmProvider';
-import { userAlert } from '@/lib/ui/userAlert';
-import { bookingStatusLabel, DEFAULT_WORK_CLOSE, DEFAULT_WORK_OPEN, formatBookingDateTime, formatShopScheduleLine, normalizeTimeHm, shopTypeLabel } from '@/lib/booking/format';
+import { userAlert, userConfirm } from '@/lib/ui/userAlert';
+import { bookingStatusLabel, buildScheduledIso, DEFAULT_WORK_CLOSE, DEFAULT_WORK_OPEN, formatBookingDateTime, formatShopScheduleLine, normalizeTimeHm, shopTypeLabel, toDateYmd } from '@/lib/booking/format';
+import { BookingDatePicker } from '@/components/ui/BookingDatePicker';
+import { buildSlotsForShopDate } from '@/lib/booking/shopSchedule';
+import { isSlotFullError } from '@/lib/booking/bayCapacity';
 import {
   cancelBookingReminders,
   scheduleBookingReminders,
@@ -80,14 +83,17 @@ import {
   completeBookingService,
   listBookingsForShop,
   markBookingNoShow,
+  rescheduleBooking,
   sortBookingsByScheduledAtDesc,
   startBookingService,
   updateBookingStatus,
 } from '@/lib/booking/storage';
 import { registerOwnerPushToken } from '@/lib/push/shopPush';
 import { type OwnerShellTabId } from '@/lib/owner/dashboardConfig';
+import { useOwnerNavLayout } from '@/lib/owner/ownerNavLayout';
 import { getFastCurrentPosition } from '@/lib/geolocation/getFastCurrentPosition';
 import { saveShopCapacity } from '@/lib/booking/bayCapacity';
+import { SLOT_GRID_MINUTES } from '@/lib/booking/bayCapacityConfig';
 import { resolveDefaultBranchIdForShop, updateShopLocationRemote } from '@/lib/booking/wash/branchRepository';
 import { patchShopCoordinates } from '@/lib/booking/catalogRepository';
 import type {
@@ -106,7 +112,8 @@ const webListScrollStyle =
 
 export default function ShopScreen() {
   const theme = useAppTheme();
-  const { t, tp, locale } = useI18n();
+  const { t, tp, locale, isRTL } = useI18n();
+  const ownerNav = useOwnerNavLayout();
   const { ready, shop, isAdmin, shopStaff } = useShopAuth();
   useFocusEffect(
     useCallback(() => {
@@ -160,6 +167,10 @@ export default function ShopScreen() {
   const [capacitySaving, setCapacitySaving] = useState(false);
   const [capacityBranchId, setCapacityBranchId] = useState<string | undefined>();
   const [lifecycleBusyId, setLifecycleBusyId] = useState<string | null>(null);
+  const [rescheduleTarget, setRescheduleTarget] = useState<Booking | null>(null);
+  const [rescheduleDateYmd, setRescheduleDateYmd] = useState(() => toDateYmd(new Date()));
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleBusy, setRescheduleBusy] = useState(false);
 
   const orderNotifier = useMerchantOrderNotifier({
     shopId: shop?.id,
@@ -270,7 +281,12 @@ export default function ShopScreen() {
 
   const activeBookings = useMemo(
     () =>
-      sortBookingsByScheduledAtDesc(bookings.filter((booking) => booking.status === 'pending')),
+      sortBookingsByScheduledAtDesc(
+        bookings.filter(
+          (booking) =>
+            booking.status === 'confirmed' || booking.status === 'pending' || booking.status === 'in_progress',
+        ),
+      ),
     [bookings],
   );
   const inServiceBookings = useMemo(
@@ -303,23 +319,26 @@ export default function ShopScreen() {
     return (
       <View key={item.id} style={[styles.card, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
         <Text style={[styles.when, { color: theme.text }]}>{formatBookingDateTime(item.scheduledAt, locale)}</Text>
+        <Text style={[styles.meta, { color: item.bookingType === 'walk_in' ? theme.accent : theme.textMuted }]}>
+          {item.bookingType === 'walk_in' ? t('booking_source_walk_in') : t('booking_source_app')}
+        </Text>
         <Text style={[styles.meta, { color: theme.textMuted }]}>{t('book_phone_label')}: {item.customerPhone}</Text>
         <Text style={[styles.meta, { color: theme.textMuted }]}>{t('book_car_type_label')}: {item.carType}</Text>
         {item.carColor ? (
           <Text style={[styles.meta, { color: theme.textMuted }]}>{t('book_car_color_label')}: {item.carColor}</Text>
         ) : null}
         <Text style={[styles.status, { color: theme.accent }]}>{bookingStatusLabel(item.status, locale)}</Text>
-        {showActions && item.status === 'pending' ? (
+        {showActions && (item.status === 'confirmed' || item.status === 'pending' || item.status === 'in_progress') ? (
           <View style={styles.actions}>
             <Pressable
-              onPress={() => openBookingCardDecision(item, 'approved')}
-              style={[styles.chipBtn, { backgroundColor: theme.accent, borderColor: theme.accent }]}>
-              <Text style={[styles.actionText, { color: theme.onAccent }]}>{t('shop_action_approve')}</Text>
+              onPress={() => openReschedule(item)}
+              style={[styles.chipBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
+              <Text style={[styles.chipBtnText, { color: theme.accent }]}>{t('owner_action_reschedule')}</Text>
             </Pressable>
             <Pressable
-              onPress={() => openBookingCardDecision(item, 'declined')}
+              onPress={() => onCancelActiveBooking(item)}
               style={[styles.chipBtn, { backgroundColor: theme.danger, borderColor: theme.danger }]}>
-              <Text style={styles.actionText}>{t('shop_action_decline')}</Text>
+              <Text style={styles.actionText}>{t('owner_action_cancel_booking')}</Text>
             </Pressable>
           </View>
         ) : null}
@@ -375,10 +394,12 @@ export default function ShopScreen() {
     if (notification.resolution) return notification.resolution;
     if (notification.bookingId) {
       const booking = bookings.find((row) => row.id === notification.bookingId);
-      if (booking?.status === 'confirmed' || booking?.status === 'done') return 'approved';
+      if (booking?.status === 'confirmed' || booking?.status === 'done' || booking?.status === 'in_progress' || booking?.status === 'pending') {
+        return 'approved';
+      }
       if (booking?.status === 'cancelled') return 'declined';
     }
-    return 'pending';
+    return 'approved';
   }
 
   const pendingNotificationCount = orderNotifier.unseenBadgeCount;
@@ -408,6 +429,76 @@ export default function ShopScreen() {
 
   function openBookingCardDecision(booking: Booking, resolution: OwnerNotificationResolution) {
     openBookingDecision(notificationForBooking(booking), resolution);
+  }
+
+  function onCancelActiveBooking(booking: Booking) {
+    void userConfirm(t('owner_cancel_booking_title'), t('owner_cancel_booking_body'), {
+      confirmLabel: t('owner_cancel_booking_confirm'),
+      cancelLabel: t('owner_cancel_booking_keep'),
+    }).then((ok) => {
+      if (!ok) return;
+      void submitCancelBooking(booking);
+    });
+  }
+
+  async function submitCancelBooking(booking: Booking) {
+    if (!shop) return;
+    setDecisionBusy(true);
+    try {
+      await updateBookingStatus(booking.id, 'cancelled');
+      orderNotifier.patchBookingLocally(booking.id, 'cancelled');
+      orderNotifier.removePendingLocally(booking.id);
+      setBookings((prev) => prev.map((row) => (row.id === booking.id ? { ...row, status: 'cancelled' } : row)));
+      await pushCustomerNotification({
+        customerId: booking.customerId,
+        customerPhone: booking.customerPhone,
+        kind: 'booking_declined',
+        shopId: shop.id,
+        bookingId: booking.id,
+        scheduledAt: booking.scheduledAt,
+      });
+      await cancelBookingReminders(booking.id);
+      setDecisionTarget(null);
+      await refreshBookings();
+      await refreshOwnerNotifications();
+    } finally {
+      setDecisionBusy(false);
+    }
+  }
+
+  function openReschedule(booking: Booking) {
+    const when = new Date(booking.scheduledAt);
+    setRescheduleTarget(booking);
+    setRescheduleDateYmd(Number.isNaN(when.getTime()) ? toDateYmd(new Date()) : toDateYmd(when));
+    setRescheduleTime(
+      Number.isNaN(when.getTime())
+        ? ''
+        : `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`,
+    );
+  }
+
+  async function submitReschedule() {
+    if (!rescheduleTarget || !rescheduleTime) return;
+    const scheduledAt = buildScheduledIso(rescheduleDateYmd, rescheduleTime);
+    if (!scheduledAt) return;
+    setRescheduleBusy(true);
+    try {
+      const updated = await rescheduleBooking(rescheduleTarget, scheduledAt);
+      if (!updated) {
+        userAlert(t('owner_delay_fail'), t('book_slot_full_error'));
+        return;
+      }
+      setRescheduleTarget(null);
+      await refreshBookings();
+    } catch (error) {
+      if (isSlotFullError(error)) {
+        userAlert(t('bay_walk_in_full'), t('book_slot_full_error'));
+        return;
+      }
+      userAlert(t('owner_delay_fail'), t('book_slot_full_error'));
+    } finally {
+      setRescheduleBusy(false);
+    }
   }
 
   async function submitBookingDecision() {
@@ -507,9 +598,6 @@ export default function ShopScreen() {
 
   function renderOwnerNotificationRow(notification: OwnerNotification) {
     const status = notificationStatus(notification);
-    const canDecide =
-      notification.kind === 'service_booking' && !!notification.bookingId && status === 'pending';
-
     return (
       <View key={notification.id} style={[styles.notificationRow, { borderTopColor: theme.border }]}>
         <View style={styles.notificationHead}>
@@ -544,20 +632,6 @@ export default function ShopScreen() {
           <Text style={[styles.meta, { color: theme.textMuted }]}>
             {tp('customer_notification_owner_note', { note: notification.ownerNote })}
           </Text>
-        ) : null}
-        {canDecide ? (
-          <View style={styles.actions}>
-            <Pressable
-              onPress={() => openBookingDecision(notification, 'approved')}
-              style={[styles.chipBtn, { backgroundColor: theme.accent, borderColor: theme.accent }]}>
-              <Text style={[styles.actionText, { color: theme.onAccent }]}>{t('shop_action_approve')}</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => openBookingDecision(notification, 'declined')}
-              style={[styles.chipBtn, { backgroundColor: theme.danger, borderColor: theme.danger }]}>
-              <Text style={styles.actionText}>{t('shop_action_decline')}</Text>
-            </Pressable>
-          </View>
         ) : null}
       </View>
     );
@@ -739,7 +813,7 @@ export default function ShopScreen() {
     setScheduleInlineOk(true);
     showSaveNotice(
       t('shop_schedule_saved_title'),
-      `${t('shop_schedule_saved_body')}\n\n${formatShopScheduleLine(open, close, locale)}`,
+      `${t('shop_schedule_saved_body')}\n\n${formatShopScheduleLine(open, close, SLOT_GRID_MINUTES, locale)}`,
     );
   }
 
@@ -1068,7 +1142,7 @@ export default function ShopScreen() {
         <TextInput placeholder="22:00" placeholderTextColor={theme.textDim} value={workCloseTime} onChangeText={(v) => { setWorkCloseTime(v); setScheduleInlineOk(false); }} style={fieldStyle} />
         {shopHasSavedSchedule(shopExtras) && shopExtras?.workOpenTime && shopExtras.workCloseTime ? (
           <Text style={[styles.meta, { color: theme.accent, marginBottom: 8 }]}>
-            {formatShopScheduleLine(shopExtras.workOpenTime, shopExtras.workCloseTime, locale)}
+            {formatShopScheduleLine(shopExtras.workOpenTime, shopExtras.workCloseTime, SLOT_GRID_MINUTES, locale)}
           </Text>
         ) : null}
         {scheduleInlineOk ? (
@@ -1134,13 +1208,15 @@ export default function ShopScreen() {
         visible={!!decisionTarget}
         transparent
         animationType="fade"
-        onRequestClose={() => !decisionBusy && setDecisionTarget(null)}>
+        onRequestClose={() => {
+          if (!decisionBusy) setDecisionTarget(null);
+        }}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
               {decisionTarget?.resolution === 'approved'
                 ? t('shop_booking_decision_approve_title')
-                : t('shop_booking_decision_decline_title')}
+                : t('owner_cancel_booking_title')}
             </Text>
             <Text style={[styles.meta, { color: theme.textMuted }]}>{t('shop_booking_decision_body')}</Text>
             <Text style={[styles.label, { color: theme.text, marginTop: 12 }]}>{t('shop_owner_note_label')}</Text>
@@ -1182,6 +1258,74 @@ export default function ShopScreen() {
         </View>
       </Modal>
 
+      <Modal
+        visible={!!rescheduleTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRescheduleTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>{t('owner_reschedule_title')}</Text>
+            <BookingDatePicker
+              valueYmd={rescheduleDateYmd}
+              onChangeYmd={setRescheduleDateYmd}
+              locale={locale}
+              label={t('book_date_label')}
+              pickHint={t('book_date_pick_hint')}
+              borderColor={theme.border}
+              backgroundColor={theme.bgElevated}
+              textColor={theme.text}
+            />
+            <View style={[styles.rescheduleSlots, isRTL && styles.rescheduleSlotsRtl]}>
+              {buildSlotsForShopDate({
+                extras: shopExtras,
+                dateYmd: rescheduleDateYmd,
+                bookings: bookings.filter((row) => row.id !== rescheduleTarget?.id),
+                branchId: capacityBranchId ?? shopExtras?.activeBranchId,
+                serviceDurationMinutes: rescheduleTarget?.serviceDurationMinutes,
+              }).map((slot) => {
+                const disabled = slot.status === 'booked';
+                const active = slot.time === rescheduleTime;
+                return (
+                  <Pressable
+                    key={slot.time}
+                    disabled={disabled}
+                    onPress={() => setRescheduleTime(slot.time)}
+                    style={[
+                      styles.rescheduleSlot,
+                      {
+                        borderColor: active ? theme.accent : theme.border,
+                        backgroundColor: active ? theme.accent : theme.bgElevated,
+                        opacity: disabled ? 0.45 : 1,
+                      },
+                    ]}>
+                    <Text style={{ color: active ? theme.onAccent : disabled ? theme.textDim : theme.text, fontWeight: '800' }}>
+                      {slot.time}
+                    </Text>
+                    {disabled ? (
+                      <Text style={{ color: theme.textDim, fontSize: 10, fontWeight: '800' }}>{t('slot_full_badge')}</Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setRescheduleTarget(null)}
+                style={[styles.modalBtnSecondary, { borderColor: theme.border }]}>
+                <Text style={[styles.modalBtnSecondaryText, { color: theme.text }]}>{t('alert_cancel')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void submitReschedule()}
+                disabled={rescheduleBusy || !rescheduleTime}
+                style={[styles.modalBtnPrimary, { backgroundColor: theme.accent, opacity: rescheduleBusy || !rescheduleTime ? 0.65 : 1 }]}>
+                <Text style={[styles.modalBtnPrimaryText, { color: theme.onAccent }]}>{t('owner_reschedule_save')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       <Modal visible={!!saveNotice} transparent animationType="fade" onRequestClose={() => setSaveNotice(null)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -1201,7 +1345,7 @@ export default function ShopScreen() {
   if (isStoreShopType(shop.type)) {
     const storeScheduleHint =
       shopHasSavedSchedule(shopExtras) && shopExtras?.workOpenTime && shopExtras.workCloseTime
-        ? formatShopScheduleLine(shopExtras.workOpenTime, shopExtras.workCloseTime, locale)
+        ? formatShopScheduleLine(shopExtras.workOpenTime, shopExtras.workCloseTime, SLOT_GRID_MINUTES, locale)
         : undefined;
 
     const onStoreTabChange = (tab: OwnerShellTabId) => {
@@ -1239,8 +1383,13 @@ export default function ShopScreen() {
       <View style={[styles.screen, { backgroundColor: theme.bg }]}>
         <ScrollView
           style={styles.screen}
-          contentContainerStyle={[styles.page, styles.pageWithBottomNav]}>
-          {storeAdminTab !== 'dashboard' ? (
+          contentContainerStyle={[
+            styles.page,
+            ownerNav.desktop
+              ? [styles.pageWithSideNav, isRTL ? { paddingRight: ownerNav.contentPad } : { paddingLeft: ownerNav.contentPad }]
+              : styles.pageWithBottomNav,
+          ]}>
+          {storeAdminTab !== 'dashboard' && !ownerNav.desktop ? (
             <OwnerGroupBackBar
               title={
                 storeAdminTab === 'management'
@@ -1351,6 +1500,8 @@ export default function ShopScreen() {
             badge: item.badge,
           }))}
           activeTab={storeAdminTab === 'settings' || storeAdminTab === 'profile' ? 'profile' : storeAdminTab}
+          homeActive={storeAdminTab === 'dashboard'}
+          onHomePress={() => setStoreAdminTab('dashboard')}
           onChange={(id) => onStoreTabChange(id as OwnerShellTabId)}
         />
 
@@ -1383,8 +1534,15 @@ export default function ShopScreen() {
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
-      <ScrollView style={styles.screen} contentContainerStyle={[styles.page, styles.pageWithBottomNav]}>
-        {storeAdminTab !== 'dashboard' ? (
+      <ScrollView
+        style={styles.screen}
+        contentContainerStyle={[
+          styles.page,
+          ownerNav.desktop
+            ? [styles.pageWithSideNav, isRTL ? { paddingRight: ownerNav.contentPad } : { paddingLeft: ownerNav.contentPad }]
+            : styles.pageWithBottomNav,
+        ]}>
+        {storeAdminTab !== 'dashboard' && !ownerNav.desktop ? (
           <OwnerGroupBackBar
             title={
               storeAdminTab === 'management'
@@ -1477,6 +1635,8 @@ export default function ShopScreen() {
           badge: item.badge,
         }))}
         activeTab={storeAdminTab === 'settings' || storeAdminTab === 'profile' ? 'profile' : storeAdminTab}
+        homeActive={storeAdminTab === 'dashboard'}
+        onHomePress={() => setStoreAdminTab('dashboard')}
         onChange={(id) => setStoreAdminTab(id as OwnerShellTabId)}
       />
 
@@ -1510,6 +1670,7 @@ const styles = StyleSheet.create({
   },
   page: { width: '100%', maxWidth: 1024, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 16, paddingBottom: 48 },
   pageWithBottomNav: { paddingBottom: 128 },
+  pageWithSideNav: { paddingBottom: 32, maxWidth: 1280 },
   panelTabRow: {
     flexDirection: 'row',
     gap: 8,
@@ -1626,6 +1787,16 @@ const styles = StyleSheet.create({
   },
   modalBtnPrimaryText: { fontSize: 15, fontWeight: '800' },
   noteInput: { minHeight: 88, textAlignVertical: 'top' },
+  rescheduleSlots: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+  rescheduleSlotsRtl: { flexDirection: 'row-reverse' },
+  rescheduleSlot: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    alignItems: 'center',
+    minWidth: 68,
+  },
   partOwnerRow: {
     borderWidth: 1,
     borderRadius: 12,

@@ -72,7 +72,7 @@ export default function OrderDetailsScreen() {
     }
     setBusy(true);
     try {
-      const row = await getBookingForCustomer(bookingId, customer.phone);
+      const row = await getBookingForCustomer(bookingId, customer.phone, customer.id);
       setBooking(row);
       if (row?.branchId && (row.shopType === 'wash' || row.shopType === 'detailing_studio')) {
         const branch = await fetchBranchProfile(row.shopId, row.branchId);
@@ -83,7 +83,7 @@ export default function OrderDetailsScreen() {
     } finally {
       setBusy(false);
     }
-  }, [bookingId, customer?.phone]);
+  }, [bookingId, customer?.id, customer?.phone]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -353,9 +353,7 @@ export default function OrderDetailsScreen() {
             <Text style={[styles.modalBody, { color: theme.textMuted }]}>
               {lateCancelPenalty
                 ? t('book_cancel_body_late')
-                : booking?.status === 'pending'
-                  ? t('book_cancel_body_pending')
-                  : t('book_cancel_body')}
+                : t('book_cancel_body')}
             </Text>
             <View style={styles.modalActions}>
               <Pressable
