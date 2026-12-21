@@ -9,15 +9,19 @@ export type WalkInPayChoice = 'cash' | 'online';
 export function WalkInPaymentPills({
   value,
   onChange,
+  cashLabel,
+  onlineLabel,
 }: {
   value: WalkInPayChoice;
   onChange: (value: WalkInPayChoice) => void;
+  cashLabel?: string;
+  onlineLabel?: string;
 }) {
   const theme = useAppTheme();
   const { t, isRTL } = useI18n();
   const options: { id: WalkInPayChoice; label: string }[] = [
-    { id: 'cash', label: t('pos_money_pay_cash') },
-    { id: 'online', label: t('walk_in_pay_visa_online') },
+    { id: 'cash', label: cashLabel ?? t('pos_money_pay_cash') },
+    { id: 'online', label: onlineLabel ?? t('walk_in_pay_visa_online') },
   ];
 
   return (

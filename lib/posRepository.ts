@@ -1,4 +1,5 @@
 /** Car-wash POS queries and RPCs. */
+import { isCashPaymentMethod, tenderFromPaymentMethod } from '@/lib/booking/paymentMethod';
 import type { Booking } from '@/lib/booking/types';
 import { emitDataChange } from '@/lib/data/dataChanges';
 import {
@@ -1065,10 +1066,58 @@ function saleAmount(row: Record<string, unknown>): number {
 }
 
 function tenderFromMethod(method: unknown): FinanceActivityRow['tender'] {
-  const value = String(method ?? 'cash');
-  if (value === 'instapay') return 'visa';
-  if (value === 'cash') return 'cash';
-  return 'online';
+  return tenderFromPaymentMethod(method);
+}
+
+async function linkedPosBookingIds(shopId: string): Promise<Set<string>> {
+  const supabase = getSupabase();
+  if (!supabase) return new Set();
+  const { data } = await supabase
+    .from('pos_orders')
+    .select('booking_id')
+    .eq('shop_id', shopId)
+    .not('booking_id', 'is', null);
+  return new Set(
+    ((data ?? []) as { booking_id?: string | null }[])
+      .map((row) => (row.booking_id ? String(row.booking_id) : ''))
+      .filter(Boolean),
+  );
+}
+
+async function fetchAppBookingCash(
+  shopId: string,
+  fromIso: string,
+  toIso: string,
+  statuses: string[],
+): Promise<number> {
+  const supabase = getSupabase();
+  if (!supabase) return 0;
+  const withMethod = await supabase
+    .from('bookings')
+    .select('id, payment_method, final_amount_paid_egp, service_price_egp, total_price')
+    .eq('shop_id', shopId)
+    .eq('booking_type', 'app')
+    .in('status', statuses)
+    .gte('scheduled_at', fromIso)
+    .lt('scheduled_at', toIso);
+  const rows = withMethod.error
+    ? (((
+        await supabase
+          .from('bookings')
+          .select('id, final_amount_paid_egp, service_price_egp, total_price')
+          .eq('shop_id', shopId)
+          .eq('booking_type', 'app')
+          .in('status', statuses)
+          .gte('scheduled_at', fromIso)
+          .lt('scheduled_at', toIso)
+      ).data ?? []) as Record<string, unknown>[])
+    : ((withMethod.data ?? []) as Record<string, unknown>[]);
+  const linked = await linkedPosBookingIds(shopId);
+  return rows.reduce((sum, row) => {
+    if (linked.has(String(row.id))) return sum;
+    if (!isCashPaymentMethod(row.payment_method)) return sum;
+    return sum + money(row, 'final_amount_paid_egp', 'service_price_egp', 'total_price');
+  }, 0);
 }
 
 export async function fetchFinanceActivity(
@@ -1112,7 +1161,7 @@ export async function fetchFinanceActivity(
     supabase
       .from('bookings')
       .select(
-        'id, platform_fee_egp, scheduled_at, created_at, service_name, service_name_ar, status, booking_type, customer_name, car_type, final_amount_paid_egp, service_price_egp, total_price',
+        'id, platform_fee_egp, scheduled_at, created_at, service_name, service_name_ar, status, booking_type, customer_name, car_type, final_amount_paid_egp, service_price_egp, total_price, payment_method',
       )
       .eq('shop_id', shopId)
       .in('booking_type', ['app', 'walk_in'])
@@ -1179,7 +1228,7 @@ export async function fetchFinanceActivity(
   const walkInCreated = await supabase
     .from('bookings')
     .select(
-      'id, platform_fee_egp, scheduled_at, created_at, service_name, service_name_ar, status, booking_type, customer_name, car_type, final_amount_paid_egp, service_price_egp, total_price',
+      'id, platform_fee_egp, scheduled_at, created_at, service_name, service_name_ar, status, booking_type, customer_name, car_type, final_amount_paid_egp, service_price_egp, total_price, payment_method',
     )
     .eq('shop_id', shopId)
     .eq('booking_type', 'walk_in')
@@ -1282,7 +1331,7 @@ export async function fetchFinanceActivity(
         amount: money(row, 'final_amount_paid_egp', 'service_price_egp', 'total_price'),
         direction: 'in' as const,
         source: walkIn ? ('walk_in' as const) : ('app' as const),
-        tender: walkIn ? ('cash' as const) : ('online' as const),
+        tender: tenderFromPaymentMethod(row.payment_method ?? (walkIn ? 'cash' : 'cash')),
         carModel: row.car_type ? String(row.car_type) : undefined,
         customerName: row.customer_name ? String(row.customer_name) : undefined,
         serviceName: row.service_name ? String(row.service_name) : undefined,
@@ -1343,7 +1392,8 @@ export async function fetchFinanceTenderSplit(
     if (String(row.payment_method ?? 'cash') !== 'cash') return sum;
     return sum + saleAmount(row);
   }, 0);
-  return { cash };
+  const appCash = await fetchAppBookingCash(shopId, fromIso, toIso, ['done', 'confirmed', 'in_progress']);
+  return { cash: cash + appCash };
 }
 
 /** Display-only drawer expected: opening float plus cash orders in the shift window. Does not change close math. */
@@ -1362,6 +1412,7 @@ export async function fetchShiftCashExpected(shopId: string, shift: PosShift): P
     if (String(row.payment_method ?? 'cash') !== 'cash') return sum;
     return sum + collectedOrderAmount(row);
   }, 0);
+  const appCash = await fetchAppBookingCash(shopId, shift.openedAt, endIso, ['done', 'in_progress']);
   const [expensesRes, payrollRes] = await Promise.all([
     supabase
       .from('shop_expenses')
@@ -1384,7 +1435,7 @@ export async function fetchShiftCashExpected(shopId: string, shift: PosShift): P
     if (row.type === 'advance_deduction') return sum;
     return sum + num(row.amount);
   }, 0);
-  return Math.max(0, shift.openingCashFloat + cash - expenseOut - wageOut);
+  return Math.max(0, shift.openingCashFloat + cash + appCash - expenseOut - wageOut);
 }
 
 export async function fetchFinanceReceivables(shopId: string): Promise<FinanceReceivableRow[]> {

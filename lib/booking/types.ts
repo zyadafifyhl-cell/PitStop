@@ -89,6 +89,8 @@ export type Booking = {
   carDroppedOff?: boolean;
   status: BookingStatus;
   createdAt: string;
+  /** cash | instapay | credit — same values as pos_orders.payment_method. */
+  paymentMethod?: 'cash' | 'instapay' | 'credit';
   /** Read-time flag when confirmed slot aged past auto-done window (not persisted). */
   lifecycleAutoCompleted?: boolean;
   /** Merchant-only soft-delete; customers and revenue queries still see the row. */

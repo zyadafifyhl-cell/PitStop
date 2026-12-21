@@ -1,3 +1,4 @@
+import { isCashPaymentMethod } from '@/lib/booking/paymentMethod';
 import { PLATFORM_FEE_RATE } from '@/lib/booking/offerPricing';
 import type { Shop, Booking } from '@/lib/booking/types';
 import { APP_BRAND_NAME } from '@/constants/Brand';
@@ -190,6 +191,8 @@ export function computeOperationalInsights(params: {
   walkInCount: number;
   appRevenueEgp: number;
   walkInRevenueEgp: number;
+  cashRevenueEgp?: number;
+  onlineRevenueEgp?: number;
   cancelledNoShowCount: number;
   locale: 'en' | 'ar';
 }): {
@@ -205,6 +208,10 @@ export function computeOperationalInsights(params: {
   appRevenueValue: string;
   walkInRevenueLabel: string;
   walkInRevenueValue: string;
+  cashRevenueLabel: string;
+  cashRevenueValue: string;
+  onlineRevenueLabel: string;
+  onlineRevenueValue: string;
   cancelledLabel: string;
   cancelledValue: string;
 } {
@@ -216,6 +223,8 @@ export function computeOperationalInsights(params: {
     walkInCount,
     appRevenueEgp,
     walkInRevenueEgp,
+    cashRevenueEgp,
+    onlineRevenueEgp,
     cancelledNoShowCount,
     locale,
   } = params;
@@ -241,6 +250,10 @@ export function computeOperationalInsights(params: {
     appRevenueValue: formatEgp(appRevenueEgp, locale),
     walkInRevenueLabel: labels.walkInRevenue,
     walkInRevenueValue: formatEgp(walkInRevenueEgp, locale),
+    cashRevenueLabel: labels.cashRevenue,
+    cashRevenueValue: formatEgp(cashRevenueEgp ?? 0, locale),
+    onlineRevenueLabel: labels.onlineRevenue,
+    onlineRevenueValue: formatEgp(onlineRevenueEgp ?? Math.max(0, grossRevenue - (cashRevenueEgp ?? 0)), locale),
     cancelledLabel: labels.cancelledNoShows,
     cancelledValue: formatReportCancelledValue(locale, cancelledNoShowCount),
   };
@@ -273,6 +286,14 @@ export function renderOperationalInsightsGridHtml(insights: ReturnType<typeof co
         <div class="value">${escapeHtml(insights.walkInRevenueValue)}</div>
       </div>
       <div class="insight-card">
+        <div class="label">${escapeHtml(insights.cashRevenueLabel)}</div>
+        <div class="value">${escapeHtml(insights.cashRevenueValue)}</div>
+      </div>
+      <div class="insight-card">
+        <div class="label">${escapeHtml(insights.onlineRevenueLabel)}</div>
+        <div class="value">${escapeHtml(insights.onlineRevenueValue)}</div>
+      </div>
+      <div class="insight-card">
         <div class="label">${escapeHtml(insights.cancelledLabel)}</div>
         <div class="value">${escapeHtml(insights.cancelledValue)}</div>
       </div>
@@ -300,6 +321,8 @@ export function buildOwnerReportHtml(params: {
   let walkInCount = 0;
   let appRevenueEgp = 0;
   let walkInRevenueEgp = 0;
+  let cashRevenueEgp = 0;
+  let onlineRevenueEgp = 0;
   let cancelledNoShowCount = 0;
   let revenueBookingCount = 0;
   let missingPriceCount = 0;
@@ -332,6 +355,8 @@ export function buildOwnerReportHtml(params: {
     if (isRevenue) {
       if (isWalkIn) walkInRevenueEgp += money.servicePriceEgp;
       else appRevenueEgp += money.servicePriceEgp;
+      if (isCashPaymentMethod(booking.paymentMethod)) cashRevenueEgp += money.servicePriceEgp;
+      else onlineRevenueEgp += money.servicePriceEgp;
     }
     if (booking.status === 'cancelled' || booking.status === 'no_show') {
       cancelledNoShowCount += 1;
@@ -413,6 +438,8 @@ export function buildOwnerReportHtml(params: {
       walkInCount,
       appRevenueEgp,
       walkInRevenueEgp,
+      cashRevenueEgp,
+      onlineRevenueEgp,
       cancelledNoShowCount,
       missingPriceCount,
     },
@@ -431,6 +458,8 @@ export function buildOwnerReportHtml(params: {
     walkInCount,
     appRevenueEgp,
     walkInRevenueEgp,
+    cashRevenueEgp,
+    onlineRevenueEgp,
     cancelledNoShowCount,
     locale,
   });

@@ -5,7 +5,7 @@ import { BOXED_OVERLAY } from '@/constants/Theme';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
 import { formatEgp } from '@/lib/booking/reporting';
-import { closePosShift, getOpenPosShift } from '@/lib/posRepository';
+import { closePosShift, fetchShiftCashExpected, getOpenPosShift } from '@/lib/posRepository';
 import type { PosShift } from '@/lib/posTypes';
 import { logAndGetSafeErrorMessage } from '@/lib/errors/userError';
 
@@ -20,6 +20,7 @@ export function EndShiftModal({ visible, shopId, onClose, onClosed }: Props) {
   const theme = useAppTheme();
   const { t, locale, isRTL } = useI18n();
   const [shift, setShift] = useState<PosShift | null>(null);
+  const [expectedCash, setExpectedCash] = useState<number | null>(null);
   const [counted, setCounted] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -28,7 +29,14 @@ export function EndShiftModal({ visible, shopId, onClose, onClosed }: Props) {
     if (!visible) return;
     setCounted('');
     setError('');
-    void getOpenPosShift(shopId).then(setShift);
+    void getOpenPosShift(shopId).then(async (openShift) => {
+      setShift(openShift);
+      if (!openShift) {
+        setExpectedCash(null);
+        return;
+      }
+      setExpectedCash(await fetchShiftCashExpected(shopId, openShift));
+    });
   }, [visible, shopId]);
 
   async function onSubmit() {
@@ -60,7 +68,11 @@ export function EndShiftModal({ visible, shopId, onClose, onClosed }: Props) {
           ) : (
             <>
               <Row label={t('pos_shift_opening_float')} value={formatEgp(shift.openingCashFloat, locale)} theme={theme} />
-              <Row label={t('pos_shift_expected_cash')} value={formatEgp(shift.systemCashExpected, locale)} theme={theme} />
+              <Row
+                label={t('pos_shift_expected_cash')}
+                value={formatEgp(expectedCash ?? shift.systemCashExpected, locale)}
+                theme={theme}
+              />
               <Text style={[styles.meta, { color: theme.textMuted, marginTop: 12 }, isRTL && styles.rtl]}>
                 {t('pos_shift_counted_label')}
               </Text>

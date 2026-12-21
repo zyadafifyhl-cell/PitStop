@@ -29,6 +29,10 @@ import {
 } from '@/lib/booking/offerRepository';
 import { checkSlotAvailability, isSlotFullError, SlotFullError } from '@/lib/booking/bayCapacity';
 import { SLOT_GRID_MINUTES, snapLocalToSlotGridMs } from '@/lib/booking/bayCapacityConfig';
+import {
+  normalizeBookingPaymentMethod,
+  type BookingPaymentMethod,
+} from '@/lib/booking/paymentMethod';
 import type { Booking, BookingCompletionType, BookingStatus, BookingType } from '@/lib/booking/types';
 import {
   resolveDefaultBranchIdForShop,
@@ -256,6 +260,7 @@ type BookingRow = {
   created_at: string;
   is_hidden_by_merchant?: boolean | null;
   is_hidden_by_customer?: boolean | null;
+  payment_method?: string | null;
 };
 
 export type CreateBookingOptions = {
@@ -298,6 +303,7 @@ export type WalkInBookingInput = {
   initialStatus?: BookingStatus;
   scheduledAt?: string;
   carPlate?: string;
+  paymentMethod?: BookingPaymentMethod;
 };
 
 function mapBookingRow(row: BookingRow): Booking {
@@ -349,6 +355,7 @@ function mapBookingRow(row: BookingRow): Booking {
     createdAt: row.created_at,
     isHiddenByMerchant: Boolean(row.is_hidden_by_merchant),
     isHiddenByCustomer: Boolean(row.is_hidden_by_customer),
+    paymentMethod: normalizeBookingPaymentMethod(row.payment_method),
   };
 }
 
@@ -369,6 +376,15 @@ export async function resolveCustomerIdByPhoneRemote(phone?: string): Promise<st
   const { data, error } = await supabase.rpc('resolve_customer_id_by_phone', { p_phone: normalized });
   if (error || !data) return undefined;
   return isUuid(String(data)) ? String(data) : undefined;
+}
+
+function isMissingPaymentMethodColumn(error: { message?: string; code?: string } | null): boolean {
+  const message = String(error?.message ?? '').toLowerCase();
+  return (
+    error?.code === '42703' ||
+    error?.code === 'PGRST204' ||
+    (message.includes('payment_method') && (message.includes('does not exist') || message.includes('schema cache')))
+  );
 }
 
 function buildBookingInsertRow(
@@ -401,6 +417,7 @@ function buildBookingInsertRow(
     booking_type: params.bookingType,
     scheduled_at: input.scheduledAt,
     status: params.status,
+    payment_method: normalizeBookingPaymentMethod(input.paymentMethod),
   };
   row.service_duration_minutes = Math.max(
     5,
@@ -518,7 +535,14 @@ export async function getBookingForCustomer(
 ): Promise<Booking | null> {
   const supabase = getSupabase();
   if (supabase && isUuid(bookingId)) {
-    const { data, error } = await supabase.from('bookings').select('*').eq('id', bookingId).maybeSingle();
+    let { data, error } = await supabase
+      .from('bookings')
+      .select('*, payment_method')
+      .eq('id', bookingId)
+      .maybeSingle();
+    if (error && isMissingPaymentMethodColumn(error)) {
+      ({ data, error } = await supabase.from('bookings').select('*').eq('id', bookingId).maybeSingle());
+    }
     if (!error && data) {
       const booking = applyVirtualBookingLifecycle(mapBookingRow(data as BookingRow));
       const phoneMatches = phoneLookupVariants(phone).includes(booking.customerPhone);
@@ -640,8 +664,9 @@ export async function createBooking(
       throw new SlotFullError();
     }
   }
+  const requestedPaymentMethod = normalizeBookingPaymentMethod(input.paymentMethod);
   const insertRow = buildBookingInsertRow(
-    { ...input, offerId: resolvedOfferId },
+    { ...input, offerId: resolvedOfferId, paymentMethod: requestedPaymentMethod },
     {
       servicePriceEgp: booking.servicePriceEgp ?? servicePriceEgp,
       platformFeeEgp,
@@ -651,10 +676,27 @@ export async function createBooking(
       loyaltyCheckout,
     },
   );
-  const { data, error } = await supabase.from('bookings').insert(insertRow).select('*').single();
+  insertRow.payment_method = requestedPaymentMethod;
+  let { data, error } = await supabase.from('bookings').insert(insertRow).select('*').single();
+  if (error && isMissingPaymentMethodColumn(error)) {
+    const { payment_method: _paymentMethod, ...withoutMethod } = insertRow;
+    ({ data, error } = await supabase.from('bookings').insert(withoutMethod).select('*').single());
+  }
   if (error || !data) {
     if (isSlotFullError(error)) throw new SlotFullError();
     throw new Error(error?.message ?? 'Booking could not be saved');
+  }
+
+  if (normalizeBookingPaymentMethod((data as BookingRow).payment_method) !== requestedPaymentMethod) {
+    const patched = await supabase
+      .from('bookings')
+      .update({ payment_method: requestedPaymentMethod })
+      .eq('id', (data as BookingRow).id)
+      .select('*')
+      .single();
+    if (!patched.error && patched.data) {
+      data = patched.data;
+    }
   }
 
   const created = mapBookingRow(data as BookingRow);
@@ -766,6 +808,7 @@ export async function createWalkInBooking(input: WalkInBookingInput): Promise<Bo
       servicePriceEgp: input.servicePriceEgp,
       customerNotes: input.customerNotes?.trim() || undefined,
       bookingType: 'walk_in',
+      paymentMethod: input.paymentMethod,
     },
     {
       bookingType: 'walk_in',

@@ -163,18 +163,19 @@ export async function removeUserVehicleRemote(userId: string, vehicleId: string)
   const authUserId = await resolveAuthenticatedUserId(userId);
   if (!supabase || !authUserId || !isUuid(vehicleId)) return false;
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('user_vehicles')
     .delete()
     .eq('id', vehicleId)
-    .eq('user_id', authUserId);
+    .eq('user_id', authUserId)
+    .select('id');
 
   if (error) {
     console.warn('removeUserVehicleRemote:', error.message);
     return false;
   }
 
-  return true;
+  return Array.isArray(data) && data.length > 0;
 }
 
 export async function setActiveUserVehicleRemote(

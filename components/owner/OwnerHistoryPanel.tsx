@@ -39,6 +39,7 @@ import {
   resolveLastNDaysRange,
   toYmdLocal,
 } from '@/lib/booking/reporting';
+import { isCashPaymentMethod } from '@/lib/booking/paymentMethod';
 import { formatReportCustomerName, reportBookingSourceLabel } from '@/lib/booking/reportPrintLabels';
 import type { Booking, Shop } from '@/lib/booking/types';
 import { insertShopReportHistory } from '@/lib/booking/reportHistoryRepository';
@@ -428,6 +429,12 @@ export function OwnerHistoryPanel({
         const cancelledNoShowCount = scopedInRange.filter(
           (booking) => booking.status === 'cancelled' || booking.status === 'no_show',
         ).length;
+        const cashRevenueEgp = scopedReportBookings
+          .filter((booking) => isCashPaymentMethod(booking.paymentMethod))
+          .reduce((sum, row) => sum + normalizeBookingMoney(row, { estimateMissing: false }).servicePriceEgp, 0);
+        const onlineRevenueEgp = scopedReportBookings
+          .filter((booking) => !isCashPaymentMethod(booking.paymentMethod))
+          .reduce((sum, row) => sum + normalizeBookingMoney(row, { estimateMissing: false }).servicePriceEgp, 0);
         openReportPrintFrameWeb({
           shopName: locale === 'ar' ? shop.nameAr : shop.name,
           reportTitle: t(`${prefix}_title`),
@@ -445,6 +452,8 @@ export function OwnerHistoryPanel({
             walkInCount: walkRows.length,
             appRevenueEgp,
             walkInRevenueEgp,
+            cashRevenueEgp,
+            onlineRevenueEgp,
             cancelledNoShowCount,
           },
           rows: scopedInRange.map((booking, index) => {

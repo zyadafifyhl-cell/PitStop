@@ -18,6 +18,8 @@ import {
 
 import { BOXED_OVERLAY } from '@/constants/Theme';
 import { ActiveVehiclePicker } from '@/components/customer/ActiveVehiclePicker';
+import { WalkInPaymentPills, type WalkInPayChoice } from '@/components/owner/pos/WalkInPaymentPills';
+import { paymentMethodFromChoice } from '@/lib/booking/paymentMethod';
 import { BookingDatePicker } from '@/components/ui/BookingDatePicker';
 import { AutomotiveBackground } from '@/components/ui/AutomotiveBackground';
 import { ServiceMultiPicker } from '@/components/booking/ServiceMultiPicker';
@@ -136,6 +138,7 @@ export default function BookShopScreen() {
   const [carColor, setCarColor] = useState('');
   const [hasRegisteredVehicles, setHasRegisteredVehicles] = useState(false);
   const [customerNotes, setCustomerNotes] = useState('');
+  const [paymentChoice, setPaymentChoice] = useState<WalkInPayChoice>('cash');
   const [vehicleId, setVehicleId] = useState<string | undefined>();
   const [dateYmd, setDateYmd] = useState(defaultBookingDateYmd());
   const [timeSlot, setTimeSlot] = useState('');
@@ -685,6 +688,7 @@ export default function BookShopScreen() {
         offerId: activeCampaignOffer?.id,
         customerNotes: notesCombined,
         vehicleId,
+        paymentMethod: paymentMethodFromChoice(paymentChoice),
       }, {
         bookingType: 'app',
         initialStatus: 'confirmed',
@@ -1393,6 +1397,15 @@ export default function BookShopScreen() {
             </Text>
           </View>
         ) : null}
+
+        <View style={[styles.checkoutCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <WalkInPaymentPills
+            value={paymentChoice}
+            onChange={setPaymentChoice}
+            cashLabel={t('book_pay_cash')}
+            onlineLabel={t('book_pay_visa_online')}
+          />
+        </View>
 
         <Text style={[styles.policyText, { color: theme.textDim }]}>{t('book_cancellation_policy')}</Text>
 

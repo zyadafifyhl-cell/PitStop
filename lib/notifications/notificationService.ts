@@ -8,6 +8,7 @@ import {
   listBookingsForShop,
   sortBookingsByScheduledAtDesc,
 } from '@/lib/booking/storage';
+import { normalizeBookingPaymentMethod } from '@/lib/booking/paymentMethod';
 import type { Booking, BookingStatus } from '@/lib/booking/types';
 import {
   filterOperationalBookingsForStaff,
@@ -49,6 +50,7 @@ type BookingRow = {
   status: BookingStatus;
   created_at: string;
   is_hidden_by_merchant?: boolean | null;
+  payment_method?: string | null;
 };
 
 export function mapBookingRowFromRemote(row: BookingRow): Booking {
@@ -79,6 +81,7 @@ export function mapBookingRowFromRemote(row: BookingRow): Booking {
     status: row.status,
     createdAt: row.created_at,
     isHiddenByMerchant: Boolean(row.is_hidden_by_merchant),
+    paymentMethod: normalizeBookingPaymentMethod(row.payment_method),
   };
 }
 

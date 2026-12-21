@@ -138,8 +138,10 @@ export default function VehicleManagementScreen() {
         text: t('alert_delete'),
         style: 'destructive',
         onPress: async () => {
-          await removeCustomerVehicle(customer.id, vehicle.id);
-          await loadVehicles();
+          const rows = await removeCustomerVehicle(customer.id, vehicle.id);
+          setVehicles(rows);
+          const currentId = await getActiveVehicleId(customer.id);
+          setActiveVehicleId(currentId ?? rows.find((row) => row.isActive)?.id ?? null);
         },
       },
     ]);

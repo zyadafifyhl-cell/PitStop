@@ -24,10 +24,12 @@ import { useAppTheme } from '@/context/ThemePreferenceContext';
 import { logAndGetSafeErrorMessage } from '@/lib/errors/userError';
 import { listCommunityPosts, toggleCommunityPostLike } from '@/lib/community/postRepository';
 import type { CommunityPost, FeedSortMode } from '@/lib/community/types';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function AssistantScreen() {
-  const { t } = useI18n();
+  const { t, isRTL } = useI18n();
   const theme = useAppTheme();
+  const insets = useSafeAreaInsets();
   const { customer, isGuest } = useCustomerAuth();
   const [sortMode, setSortMode] = useState<FeedSortMode>('latest');
   const [posts, setPosts] = useState<CommunityPost[]>([]);
@@ -105,16 +107,18 @@ export default function AssistantScreen() {
     () => (
       <View style={styles.headerBlock}>
         <View style={[styles.headerWash, { backgroundColor: 'rgba(30, 90, 230, 0.08)' }]} />
-        <View style={styles.titleRow}>
-          <Text style={[styles.screenTitle, { color: theme.text, flex: 1 }]}>{t('driver_network_title')}</Text>
+        <View style={[styles.titleRow, isRTL && styles.titleRowRtl]}>
+          <Text style={[styles.screenTitle, { color: theme.text, flex: 1 }, isRTL && styles.textRtl]}>
+            {t('driver_network_title')}
+          </Text>
           {customer && !isGuest ? <CustomerNotificationsBell embedded /> : null}
         </View>
-        <Text style={[styles.screenLead, { color: theme.textMuted }]}>{t('feed_subtitle')}</Text>
+        <Text style={[styles.screenLead, { color: theme.textMuted }, isRTL && styles.textRtl]}>{t('feed_subtitle')}</Text>
         <FeedFilterChips value={sortMode} onChange={setSortMode} />
         <CreatePostCard onCreated={onPostCreated} />
       </View>
     ),
-    [customer, isGuest, sortMode, theme, t, onPostCreated],
+    [customer, isGuest, isRTL, sortMode, theme, t, onPostCreated],
   );
 
   return (
@@ -122,14 +126,14 @@ export default function AssistantScreen() {
       style={[styles.screen, { backgroundColor: theme.bg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {loading && posts.length === 0 ? (
-        <View style={styles.loadingWrap}>
+        <View style={[styles.loadingWrap, { paddingTop: insets.top }]}>
           <ActivityIndicator color={theme.accent} />
         </View>
       ) : (
         <FlatList
           data={posts}
           keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[styles.listContent, { paddingTop: insets.top + 16 }]}
           ListHeaderComponent={listHeader}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />}
           ListEmptyComponent={
@@ -172,8 +176,10 @@ const styles = StyleSheet.create({
     left: 0,
   },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  titleRowRtl: { flexDirection: 'row-reverse' },
   screenTitle: { fontSize: 28, fontWeight: '900', letterSpacing: -0.4 },
   screenLead: { fontSize: 14, lineHeight: 21 },
+  textRtl: { textAlign: 'right' },
   empty: { fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 12 },
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });

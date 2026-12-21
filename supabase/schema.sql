@@ -307,7 +307,9 @@ create table if not exists public.bookings (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   is_hidden_by_merchant boolean not null default false,
-  is_hidden_by_customer boolean not null default false
+  is_hidden_by_customer boolean not null default false,
+  payment_method text not null default 'cash'
+    check (payment_method in ('cash', 'instapay', 'credit'))
 );
 
 alter table public.bookings

@@ -215,11 +215,18 @@ function createHomeStyles(HOME: HomePalette) {
       overflow: 'hidden',
       justifyContent: 'flex-end',
     },
+    heroImageCrop: {
+      transform: [{ scale: 1.06 }, { translateX: -6 }],
+    },
     heroCopy: {
       paddingHorizontal: 22,
       paddingBottom: 52,
       maxWidth: 760,
       gap: 8,
+    },
+    heroCopyCompact: {
+      paddingTop: 8,
+      paddingBottom: 48,
     },
     heroTitle: {
       color: '#FFFFFF',
@@ -742,9 +749,10 @@ export default function HomeScreen() {
   }
 
   const nativeLanding = Platform.OS !== 'web';
-  const heroHeight = nativeLanding
-    ? Math.round(Math.min(Math.max(height * 0.78, 560), 860))
-    : Math.round(Math.min(Math.max(width < 820 ? height * 0.62 : height * 0.56, 440), 620));
+  const compactHero = nativeLanding || width < 820;
+  const heroHeight = compactHero
+    ? Math.round(Math.min(Math.max(height * 0.42, 300), 360)) + insets.top
+    : Math.round(Math.min(Math.max(height * 0.56, 440), 620));
 
   return (
     <View style={[styles.screen, { backgroundColor: HOME.bg }]}>
@@ -752,7 +760,7 @@ export default function HomeScreen() {
         <View style={[styles.hero, { height: heroHeight }]}>
           <Image
             source={nativeLanding ? LANDING_MOBILE : LANDING_WEB}
-            style={StyleSheet.absoluteFill}
+            style={[StyleSheet.absoluteFill, compactHero && styles.heroImageCrop]}
             contentFit="cover"
           />
           <LinearGradient
@@ -765,13 +773,18 @@ export default function HomeScreen() {
             <View
               style={[
                 styles.heroBell,
-                { top: insets.top + 12 },
+                { top: insets.top + 10 },
                 isRTL ? { left: 16 } : { right: 16 },
               ]}>
               <CustomerNotificationsBell embedded iconColor="#FFFFFF" />
             </View>
           ) : null}
-          <View style={[styles.heroCopy, isRTL && { alignItems: 'flex-end', alignSelf: 'flex-end' }]}>
+          <View
+            style={[
+              styles.heroCopy,
+              compactHero && styles.heroCopyCompact,
+              isRTL && { alignItems: 'flex-end', alignSelf: 'flex-end' },
+            ]}>
             <PitStopEgWordmark
               size={nativeLanding || width < 820 ? 'compact' : 'hero'}
               imageStyle={{ tintColor: '#FFFFFF' }}

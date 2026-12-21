@@ -21,22 +21,22 @@ type CustomerTab = {
   href: '/' | '/bookings' | '/orders' | '/favorites' | '/assistant' | '/settings';
   screen: 'index' | 'bookings' | 'orders' | 'favorites' | 'assistant' | 'settings';
   labelKey:
-    | 'tab_home'
-    | 'tab_my_bookings'
+    | 'tab_bar_home'
+    | 'tab_bar_bookings'
     | 'tab_my_orders'
-    | 'tab_favorites'
-    | 'tab_driver_network'
-    | 'tab_account';
+    | 'tab_bar_favorites'
+    | 'tab_bar_network'
+    | 'tab_bar_account';
   icon: 'home' | 'list' | 'bag' | 'heart' | 'comments' | 'user';
 };
 
 const CUSTOMER_TABS: CustomerTab[] = [
-  { href: '/', screen: 'index', labelKey: 'tab_home', icon: 'home' },
-  { href: '/bookings', screen: 'bookings', labelKey: 'tab_my_bookings', icon: 'list' },
+  { href: '/', screen: 'index', labelKey: 'tab_bar_home', icon: 'home' },
+  { href: '/bookings', screen: 'bookings', labelKey: 'tab_bar_bookings', icon: 'list' },
   { href: '/orders', screen: 'orders', labelKey: 'tab_my_orders', icon: 'bag' },
-  { href: '/favorites', screen: 'favorites', labelKey: 'tab_favorites', icon: 'heart' },
-  { href: '/assistant', screen: 'assistant', labelKey: 'tab_driver_network', icon: 'comments' },
-  { href: '/settings', screen: 'settings', labelKey: 'tab_account', icon: 'user' },
+  { href: '/favorites', screen: 'favorites', labelKey: 'tab_bar_favorites', icon: 'heart' },
+  { href: '/assistant', screen: 'assistant', labelKey: 'tab_bar_network', icon: 'comments' },
+  { href: '/settings', screen: 'settings', labelKey: 'tab_bar_account', icon: 'user' },
 ].filter((tab) => STORE_PRODUCTS_RELEASED || tab.href !== '/orders');
 
 export function normalizeAppPath(pathname: string): string {
@@ -218,7 +218,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   label: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.1,
     textAlign: 'center',

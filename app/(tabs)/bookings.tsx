@@ -1,9 +1,8 @@
 import { router, useFocusEffect, type Href } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,7 +10,6 @@ import {
   View,
 } from 'react-native';
 
-import { BOXED_OVERLAY } from '@/constants/Theme';
 import { OrderListCard } from '@/components/customer/OrderListCard';
 import { AutomotiveBackground } from '@/components/ui/AutomotiveBackground';
 import { useCustomerAuth } from '@/context/CustomerAuthContext';
@@ -28,13 +26,16 @@ import {
   sortBookingsByScheduledAtDesc,
 } from '@/lib/booking/storage';
 import type { Booking } from '@/lib/booking/types';
+import { showCustomConfirm } from '@/lib/ui/CustomConfirmProvider';
+
+const ERASE_SUCCESS_MS = 2800;
 
 function formatDisplayPhone(phone: string): string {
   return phone.startsWith('+20') ? `0${phone.slice(3)}` : phone;
 }
 
 export default function MyBookingsScreen() {
-  const { t, locale } = useI18n();
+  const { t, locale, isRTL } = useI18n();
   const theme = useAppTheme();
   const { customer, ready: authReady } = useCustomerAuth();
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -42,15 +43,44 @@ export default function MyBookingsScreen() {
   const [shopRatings, setShopRatings] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(true);
   const [ratingShopId, setRatingShopId] = useState<string | null>(null);
-  const [eraseConfirmVisible, setEraseConfirmVisible] = useState(false);
   const [erasing, setErasing] = useState(false);
   const [eraseSuccessVisible, setEraseSuccessVisible] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const eraseSuccessTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const eraseSuccessDelay = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (eraseSuccessTimer.current) clearTimeout(eraseSuccessTimer.current);
+      if (eraseSuccessDelay.current) clearTimeout(eraseSuccessDelay.current);
+    };
+  }, []);
+
+  function dismissEraseSuccess() {
+    if (eraseSuccessDelay.current) {
+      clearTimeout(eraseSuccessDelay.current);
+      eraseSuccessDelay.current = null;
+    }
+    if (eraseSuccessTimer.current) {
+      clearTimeout(eraseSuccessTimer.current);
+      eraseSuccessTimer.current = null;
+    }
+    setEraseSuccessVisible(false);
+  }
+
+  function showEraseSuccess() {
+    if (eraseSuccessTimer.current) clearTimeout(eraseSuccessTimer.current);
+    setEraseSuccessVisible(true);
+    eraseSuccessTimer.current = setTimeout(() => {
+      eraseSuccessTimer.current = null;
+      setEraseSuccessVisible(false);
+    }, ERASE_SUCCESS_MS);
+  }
 
   const refreshBookings = useCallback(async () => {
     if (!customer?.phone) {
@@ -151,6 +181,18 @@ export default function MyBookingsScreen() {
     }
   }
 
+  function onEraseHistoryPress() {
+    if (!customer?.phone || erasing) return;
+    showCustomConfirm({
+      title: t('bookings_erase_history_title'),
+      message: t('bookings_erase_history_body'),
+      confirmLabel: t('bookings_erase_history_confirm'),
+      cancelLabel: t('alert_cancel'),
+      destructive: true,
+      onConfirm: confirmEraseHistory,
+    });
+  }
+
   async function confirmEraseHistory() {
     if (!customer?.phone) return;
     setErasing(true);
@@ -158,11 +200,16 @@ export default function MyBookingsScreen() {
       await clearCustomerBookingHistory({ phone: customer.phone, customerId: customer.id });
       await clearCustomerInvoices({ customerId: customer.id, customerPhone: customer.phone });
       setBookings([]);
-      setEraseConfirmVisible(false);
       await refreshBookings();
-      setEraseSuccessVisible(true);
+      // Show the toast only after the confirm overlay has closed, so the
+      // confirm tap cannot fall through and dismiss it immediately.
+      if (eraseSuccessDelay.current) clearTimeout(eraseSuccessDelay.current);
+      eraseSuccessDelay.current = setTimeout(() => {
+        eraseSuccessDelay.current = null;
+        showEraseSuccess();
+      }, 280);
     } catch {
-      Alert.alert(t('bookings_erase_history_title'), t('bookings_erase_history_fail'));
+      throw new Error(t('bookings_erase_history_fail'));
     } finally {
       setErasing(false);
     }
@@ -209,7 +256,7 @@ export default function MyBookingsScreen() {
 
         {customer?.phone && bookings.length > 0 && !busy ? (
           <Pressable
-            onPress={() => setEraseConfirmVisible(true)}
+            onPress={onEraseHistoryPress}
             style={[styles.eraseBtn, { borderColor: theme.danger, opacity: erasing ? 0.6 : 1 }]}>
             <Text style={[styles.eraseBtnText, { color: theme.danger }]}>
               {erasing ? t('book_saving') : t('bookings_erase_history')}
@@ -218,56 +265,20 @@ export default function MyBookingsScreen() {
         ) : null}
       </ScrollView>
 
-      <Modal
-        visible={eraseConfirmVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          if (!erasing) setEraseConfirmVisible(false);
-        }}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>{t('bookings_erase_history_title')}</Text>
-            <Text style={[styles.modalBody, { color: theme.textMuted }]}>{t('bookings_erase_history_body')}</Text>
-            <View style={styles.modalActions}>
-              <Pressable
-                onPress={() => setEraseConfirmVisible(false)}
-                disabled={erasing}
-                style={[styles.modalBtnSecondary, { borderColor: theme.border }]}>
-                <Text style={[styles.modalBtnSecondaryText, { color: theme.text }]}>{t('alert_cancel')}</Text>
-              </Pressable>
-              <Pressable
-                onPress={confirmEraseHistory}
-                disabled={erasing}
-                style={[
-                  styles.modalBtnPrimary,
-                  { backgroundColor: theme.danger, opacity: erasing ? 0.65 : 1 },
-                ]}>
-                <Text style={styles.modalBtnPrimaryText}>
-                  {erasing ? t('book_saving') : t('bookings_erase_history_confirm')}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
+      {eraseSuccessVisible ? (
+        <View pointerEvents="box-none" style={styles.toastWrap}>
+          <Pressable
+            onPress={dismissEraseSuccess}
+            accessibilityRole="button"
+            accessibilityLabel={t('booking_progress_done')}
+            style={[styles.toast, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <Text style={[styles.toastText, { color: theme.text }, isRTL && styles.textRtl]}>
+              {t('bookings_erase_history_success')}
+            </Text>
+            <Text style={[styles.toastDone, { color: theme.accent }]}>{t('booking_progress_done')}</Text>
+          </Pressable>
         </View>
-      </Modal>
-
-      <Modal
-        visible={eraseSuccessVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setEraseSuccessVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>{t('bookings_erase_history_success')}</Text>
-            <Pressable
-              onPress={() => setEraseSuccessVisible(false)}
-              style={[styles.modalBtnPrimary, { backgroundColor: theme.accent, marginTop: 16 }]}>
-              <Text style={[styles.modalBtnPrimaryText, { color: theme.onAccent }]}>{t('welcome_ok')}</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
+      ) : null}
     </View>
   );
 }
@@ -296,24 +307,27 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   eraseBtnText: { fontSize: 15, fontWeight: '600', letterSpacing: 0.5 },
-  modalBackdrop: BOXED_OVERLAY.backdrop,
-  modalCard: BOXED_OVERLAY.card,
-  modalTitle: { fontSize: 20, fontWeight: '700', marginBottom: 10 },
-  modalBody: { fontSize: 16, lineHeight: 24, fontWeight: '600' },
-  modalActions: { flexDirection: 'row', gap: 10, marginTop: 18 },
-  modalBtnSecondary: {
-    flex: 1,
+  toastWrap: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 88,
+    zIndex: 20,
+    elevation: 20,
+    alignItems: 'center',
+  },
+  toast: {
+    width: '100%',
+    maxWidth: 440,
     borderWidth: 1,
-    borderRadius: 12,
-    paddingVertical: 12,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 12,
   },
-  modalBtnSecondaryText: { fontSize: 15, fontWeight: '800' },
-  modalBtnPrimary: {
-    flex: 1,
-    borderRadius: 12,
-    paddingVertical: 12,
-    alignItems: 'center',
-  },
-  modalBtnPrimaryText: { color: '#fff', fontSize: 15, fontWeight: '800' },
+  toastText: { flex: 1, fontSize: 14, fontWeight: '700', lineHeight: 20 },
+  toastDone: { fontSize: 14, fontWeight: '800' },
+  textRtl: { textAlign: 'right' },
 });

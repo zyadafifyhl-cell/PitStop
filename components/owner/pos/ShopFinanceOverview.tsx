@@ -1,6 +1,6 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import { router } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -28,6 +28,7 @@ import {
   fetchFinanceActivity,
   fetchFinanceTenderSplit,
   fetchShiftCashExpected,
+  fetchShopAnalytics,
   getLatestPosShift,
   monthTimeframeDate,
   rangeForAnalyticsTimeframe,
@@ -63,6 +64,7 @@ type Props = {
   onLogPayroll?: () => void;
   onEndShift?: () => void;
   onChanged?: () => void;
+  onRefresh?: () => void | Promise<void>;
 };
 
 export function ShopFinanceOverview({
@@ -74,6 +76,7 @@ export function ShopFinanceOverview({
   onLogExpense,
   onLogPayroll,
   onEndShift,
+  onRefresh,
 }: Props) {
   const theme = useAppTheme();
   const { t, locale, isRTL } = useI18n();
@@ -86,6 +89,10 @@ export function ShopFinanceOverview({
   const [expectedCash, setExpectedCash] = useState<number | null>(null);
   const [filter, setFilter] = useState<TenderFilter>('all');
   const [exporting, setExporting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [boardAnalytics, setBoardAnalytics] = useState(analytics);
+  const analyticsRef = useRef(analytics);
+  analyticsRef.current = analytics;
   const monthChoices = useMemo(() => recentMonthTimeframes(12), []);
   const range = useMemo(() => rangeForAnalyticsTimeframe(timeframe), [timeframe]);
   const periodLabel = financePeriodLabel(
@@ -96,49 +103,65 @@ export function ShopFinanceOverview({
     t('pos_finance_month'),
   );
 
-  const cashTotal = analytics.isDemo ? analytics.walkInSales : cashSales;
-  const onlineTotal = Math.max(0, analytics.totalSales - cashTotal);
-  const appCommission = analytics.appCommission ?? analytics.pitstopFees;
-  const operatingCosts = analytics.operatingExpenses + analytics.payroll + analytics.rent;
+  const demoAppCash = Math.round((boardAnalytics.appBookingSales / 2) * 100) / 100;
+  const cashTotal = boardAnalytics.isDemo ? boardAnalytics.walkInSales + demoAppCash : cashSales;
+  const onlineTotal = Math.max(0, boardAnalytics.totalSales - cashTotal);
+  const appCommission = boardAnalytics.appCommission ?? boardAnalytics.pitstopFees;
+  const operatingCosts = boardAnalytics.operatingExpenses + boardAnalytics.payroll + boardAnalytics.rent;
   const reconciledOperating =
-    Math.abs(analytics.totalSales - operatingCosts - appCommission - analytics.netProfit) < 0.05
+    Math.abs(boardAnalytics.totalSales - operatingCosts - appCommission - boardAnalytics.netProfit) < 0.05
       ? operatingCosts
-      : Math.max(0, analytics.totalSales - analytics.netProfit - appCommission);
+      : Math.max(0, boardAnalytics.totalSales - boardAnalytics.netProfit - appCommission);
   const visibleRows = useMemo(() => filterFinanceRows(activity, filter, 'all'), [activity, filter]);
 
   const counted = shift?.actualCashCounted;
   const difference =
     expectedCash != null && counted != null ? counted - expectedCash : null;
 
-  async function reloadBoard() {
-    if (!shopId || analytics.isDemo) {
-      setActivity(demoSales(analytics));
+  const reloadBoard = useCallback(async () => {
+    const current = analyticsRef.current;
+    if (!shopId || current.isDemo) {
+      setBoardAnalytics(current);
+      setActivity(demoSales(current));
       setShift(null);
-      setCashSales(analytics.walkInSales);
+      setCashSales(current.walkInSales);
       setExpectedCash(null);
       return;
     }
-    const fromIso = range.from.toISOString();
-    const toIso = range.to.toISOString();
-    const today = rangeForAnalyticsTimeframe('today');
-    const [nextActivity, nextShift, tender] = await Promise.all([
-      fetchFinanceActivity(shopId, today.from.toISOString(), today.to.toISOString()),
-      getLatestPosShift(shopId),
-      fetchFinanceTenderSplit(shopId, fromIso, toIso),
-    ]);
-    setActivity(nextActivity);
-    setShift(nextShift);
-    setCashSales(tender.cash);
-    if (nextShift) {
-      setExpectedCash(await fetchShiftCashExpected(shopId, nextShift));
-    } else {
-      setExpectedCash(null);
+    setRefreshing(true);
+    try {
+      const fromIso = range.from.toISOString();
+      const toIso = range.to.toISOString();
+      const today = rangeForAnalyticsTimeframe('today');
+      const [nextAnalytics, nextActivity, nextShift, tender] = await Promise.all([
+        fetchShopAnalytics(shopId, fromIso, toIso, { allowFallbackRange: true }),
+        fetchFinanceActivity(shopId, today.from.toISOString(), today.to.toISOString()),
+        getLatestPosShift(shopId),
+        fetchFinanceTenderSplit(shopId, fromIso, toIso),
+      ]);
+      setBoardAnalytics(nextAnalytics);
+      setActivity(nextActivity);
+      setShift(nextShift);
+      setCashSales(tender.cash);
+      if (nextShift) {
+        setExpectedCash(await fetchShiftCashExpected(shopId, nextShift));
+      } else {
+        setExpectedCash(null);
+      }
+    } finally {
+      setRefreshing(false);
     }
-  }
+  }, [range.from, range.to, shopId]);
 
   useEffect(() => {
     void reloadBoard();
-  }, [shopId, analytics, timeframe, range.from, range.to]);
+  }, [reloadBoard, analytics.isDemo]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void reloadBoard();
+    }, [reloadBoard]),
+  );
 
   useDataChanges(['finance', 'bookings'], () => {
     void reloadBoard();
@@ -154,12 +177,12 @@ export function ShopFinanceOverview({
           : activity;
       const bytes = buildMoneyExcel({
         periodLabel,
-        totalSales: analytics.totalSales,
+        totalSales: boardAnalytics.totalSales,
         cash: cashTotal,
         online: onlineTotal,
         operatingExpenses: reconciledOperating,
         appCommission,
-        netProfit: analytics.netProfit,
+        netProfit: boardAnalytics.netProfit,
         rows: exportRows,
         locale,
         rtl: isRTL,
@@ -214,6 +237,22 @@ export function ShopFinanceOverview({
           <Text style={[styles.title, { color: theme.text }, isRTL && styles.rtl]}>{t('pos_finance_title')}</Text>
         </View>
         <View style={[styles.headerActions, isRTL && styles.rowRtl]}>
+          <Pressable
+            onPress={() => {
+              void (async () => {
+                await reloadBoard();
+                await onRefresh?.();
+              })();
+            }}
+            disabled={refreshing}
+            style={[styles.refreshBtn, { backgroundColor: theme.card, borderColor: theme.border, opacity: refreshing ? 0.7 : 1 }]}>
+            {refreshing ? (
+              <ActivityIndicator size="small" color={theme.accent} />
+            ) : (
+              <FontAwesome name="refresh" size={13} color={theme.accent} />
+            )}
+            <Text style={[styles.refreshBtnText, { color: theme.text }]}>{t('pos_finance_refresh')}</Text>
+          </Pressable>
           <View>
             <Pressable
               onPress={() => setRangeOpen((open) => !open)}
@@ -257,7 +296,7 @@ export function ShopFinanceOverview({
               </View>
             ) : null}
           </View>
-          {loading || exporting ? <ActivityIndicator size="small" color={theme.accent} /> : null}
+          {loading || exporting || refreshing ? <ActivityIndicator size="small" color={theme.accent} /> : null}
           {onLogExpense ? (
             <HeaderAction label={t('pos_finance_record_expense')} onPress={onLogExpense} filled />
           ) : null}
@@ -274,12 +313,12 @@ export function ShopFinanceOverview({
 
       <View style={[styles.profitCard, { backgroundColor: theme.accent }]}>
         <Text style={[styles.navyLabel, isRTL && styles.rtl]}>{t('pos_metric_net_profit')}</Text>
-        <Text style={[styles.profitValue, isRTL && styles.rtl]}>{formatEgp(analytics.netProfit, locale)}</Text>
+        <Text style={[styles.profitValue, isRTL && styles.rtl]}>{formatEgp(boardAnalytics.netProfit, locale)}</Text>
         <View style={styles.formula}>
           <FormulaLine
             sign="+"
             label={t('pos_money_total_sources')}
-            value={formatEgp(analytics.totalSales, locale)}
+            value={formatEgp(boardAnalytics.totalSales, locale)}
           />
           <FormulaLine
             sign="−"
@@ -295,7 +334,7 @@ export function ShopFinanceOverview({
           <FormulaLine
             sign="="
             label={t('pos_metric_net_profit')}
-            value={formatEgp(analytics.netProfit, locale)}
+            value={formatEgp(boardAnalytics.netProfit, locale)}
             strong
           />
         </View>
@@ -304,7 +343,7 @@ export function ShopFinanceOverview({
       <View style={[styles.summaryRow, stacked && styles.summaryStack, isRTL && !stacked && styles.rowRtl]}>
         <View style={[styles.summaryCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <Text style={[styles.cardLabel, { color: theme.textMuted }, isRTL && styles.rtl]}>{t('pos_money_total')}</Text>
-          <Text style={[styles.cardValue, { color: theme.text }, isRTL && styles.rtl]}>{formatEgp(analytics.totalSales, locale)}</Text>
+          <Text style={[styles.cardValue, { color: theme.text }, isRTL && styles.rtl]}>{formatEgp(boardAnalytics.totalSales, locale)}</Text>
         </View>
         <View style={[styles.summaryCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <Text style={[styles.cardLabel, { color: theme.textMuted }, isRTL && styles.rtl]}>{t('pos_money_cash')}</Text>
@@ -504,7 +543,7 @@ function demoSales(analytics: ShopAnalytics): FinanceActivityRow[] {
       description: 'app',
       category: 'sale',
       status: 'paid',
-      amount: analytics.appBookingSales,
+      amount: Math.max(0, analytics.appBookingSales - Math.round((analytics.appBookingSales / 2) * 100) / 100),
       direction: 'in',
       source: 'app',
       tender: 'online',
@@ -512,6 +551,21 @@ function demoSales(analytics: ShopAnalytics): FinanceActivityRow[] {
       customerName: 'Mona Ali',
       serviceName: 'Interior clean',
       serviceNameAr: 'تنظيف داخلي',
+    },
+    {
+      id: 'd2b',
+      at: now,
+      description: 'app',
+      category: 'sale',
+      status: 'paid',
+      amount: Math.round((analytics.appBookingSales / 2) * 100) / 100,
+      direction: 'in',
+      source: 'app',
+      tender: 'cash',
+      carModel: 'Nissan Sunny',
+      customerName: 'Omar Farouk',
+      serviceName: 'Exterior wash',
+      serviceNameAr: 'غسيل خارجي',
     },
     {
       id: 'd3',
@@ -571,6 +625,16 @@ const styles = StyleSheet.create({
   rangeMenuLtr: { right: 0 },
   rangeMenuRtl: { left: 0 },
   rangeItem: { paddingHorizontal: 12, paddingVertical: 8 },
+  refreshBtn: {
+    minHeight: 36,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  refreshBtnText: { fontSize: 12, fontWeight: '800' },
   headerBtn: {
     minHeight: 36,
     borderWidth: 1,

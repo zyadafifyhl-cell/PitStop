@@ -58,6 +58,7 @@ export default function TabLayout() {
         name="index"
         options={{
           title: t('tab_home'),
+          tabBarLabel: t('tab_bar_home'),
           tabBarIcon: ({ color }) => <TabBarIcon name="home" color={color} />,
           headerShown: false,
           href: hasCustomerArea || !shop ? undefined : null,
@@ -67,6 +68,7 @@ export default function TabLayout() {
         name="bookings"
         options={{
           title: t('tab_my_bookings'),
+          tabBarLabel: t('tab_bar_bookings'),
           tabBarIcon: ({ color }) => <TabBarIcon name="list-alt" color={color} />,
           headerRight: customerHeaderRight,
           href: hasCustomerArea || !shop ? undefined : null,
@@ -89,6 +91,7 @@ export default function TabLayout() {
         name="favorites"
         options={{
           title: t('tab_favorites'),
+          tabBarLabel: t('tab_bar_favorites'),
           tabBarIcon: ({ color }) => <TabBarIcon name="heart" color={color} />,
           headerRight: customerHeaderRight,
           href: hasCustomerArea ? undefined : null,
@@ -98,6 +101,7 @@ export default function TabLayout() {
         name="assistant"
         options={{
           title: t('tab_driver_network'),
+          tabBarLabel: t('tab_bar_network'),
           tabBarIcon: ({ color }) => <TabBarIcon name="comments" color={color} />,
           headerShown: false,
           href: hasCustomerArea ? undefined : null,
@@ -116,6 +120,7 @@ export default function TabLayout() {
         name="settings"
         options={{
           title: shop ? t('tab_settings') : t('tab_account'),
+          tabBarLabel: shop ? t('tab_settings') : t('tab_bar_account'),
           tabBarIcon: ({ color }) => <TabBarIcon name={shop ? 'cog' : 'user'} color={color} />,
           headerRight: customerHeaderRight,
           href: shop ? '/shop/merchant-settings' : hasCustomerArea ? undefined : null,

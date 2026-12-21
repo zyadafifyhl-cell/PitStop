@@ -43,6 +43,7 @@ import {
   submitPenaltyDispute,
   wouldApplyLateCancelPenalty,
 } from '@/lib/booking/storage';
+import { isCashPaymentMethod } from '@/lib/booking/paymentMethod';
 import type { Booking } from '@/lib/booking/types';
 import { fetchBranchProfile } from '@/lib/booking/wash/branchRepository';
 import { formatPhoneDisplay, openPhone, openSupportEmail } from '@/lib/linking/contact';
@@ -277,7 +278,9 @@ export default function OrderDetailsScreen() {
             </View>
             <View style={styles.breakdownRow}>
               <Text style={[styles.breakdownLabel, { color: theme.textMuted }]}>{t('order_payment_method')}</Text>
-              <Text style={[styles.breakdownValue, { color: theme.text }]}>{t('order_payment_at_workshop')}</Text>
+              <Text style={[styles.breakdownValue, { color: theme.text }]}>
+                {isCashPaymentMethod(booking.paymentMethod) ? t('pos_money_pay_cash') : t('walk_in_pay_visa_online')}
+              </Text>
             </View>
             <View style={styles.breakdownRow}>
               <Text style={[styles.breakdownLabel, { color: theme.textMuted }]}>{t('order_service_duration')}</Text>

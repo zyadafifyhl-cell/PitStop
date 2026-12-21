@@ -271,6 +271,7 @@ export function WalkInBookingModal({
         customerNotes: notes.trim() || undefined,
         scheduledAt: new Date(snapLocalToSlotGridMs(Date.now())).toISOString(),
         initialStatus: 'in_progress',
+        paymentMethod: paymentMethod === 'online' ? 'instapay' : 'cash',
       });
 
       let posSaved = false;

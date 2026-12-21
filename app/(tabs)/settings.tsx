@@ -6,6 +6,7 @@ import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View, type Scrol
 import { CompactProfileCard } from '@/components/account/CompactProfileCard';
 import { PrivacySettingsModal } from '@/components/settings/PrivacySettingsModal';
 import { SettingsRow } from '@/components/ui/SettingsRow';
+import { SettingsToggleRow } from '@/components/ui/SettingsToggleRow';
 import { BOXED_OVERLAY } from '@/constants/Theme';
 import { SUPPORT } from '@/constants/support';
 import { useCustomerAuth } from '@/context/CustomerAuthContext';
@@ -58,9 +59,6 @@ export default function SettingsScreen() {
       scrollTo: (options) => scrollRef.current?.scrollTo(options),
     });
   }, []);
-
-  const themeLabel = preference === 'dark' ? t('settings_theme_dark') : t('settings_theme_light');
-  const languageLabel = locale === 'ar' ? t('settings_language_arabic') : t('settings_language_english');
 
   async function safeOpen(fn: () => Promise<void>) {
     try {
@@ -149,22 +147,30 @@ export default function SettingsScreen() {
           accent={theme.accent}
           onPress={() => setTermsVisible(true)}
         />
-        <SettingsRow
+        <SettingsToggleRow
           icon="language"
           label={t('lang_heading')}
-          hint={languageLabel}
+          value={locale}
           accent={theme.accent}
-          onPress={() => {
-            void setLocale(locale === 'ar' ? 'en' : 'ar');
+          options={[
+            { id: 'en', label: t('settings_lang_en_short') },
+            { id: 'ar', label: t('settings_lang_ar_short') },
+          ]}
+          onChange={(next) => {
+            void setLocale(next);
           }}
         />
-        <SettingsRow
+        <SettingsToggleRow
           icon="adjust"
           label={t('settings_theme_title')}
-          hint={themeLabel}
+          value={preference}
           accent={theme.accent}
-          onPress={() => {
-            void setPreference(preference === 'dark' ? 'light' : 'dark');
+          options={[
+            { id: 'light', label: t('settings_theme_light_short'), icon: 'sun-o' },
+            { id: 'dark', label: t('settings_theme_dark_short'), icon: 'moon-o' },
+          ]}
+          onChange={(next) => {
+            void setPreference(next);
           }}
         />
       </View>

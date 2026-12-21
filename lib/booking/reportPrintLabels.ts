@@ -18,6 +18,8 @@ export type ReportPrintLabels = {
   vehiclesServiced: string;
   appRevenue: string;
   walkInRevenue: string;
+  cashRevenue: string;
+  onlineRevenue: string;
   cancelledNoShows: string;
   bookingsUnit: string;
   tableBookingId: string;
@@ -74,6 +76,8 @@ export function getReportPrintLabels(locale: Locale): ReportPrintLabels {
     vehiclesServiced: translate(locale, 'report_print_vehicles_serviced'),
     appRevenue: translate(locale, 'report_print_app_revenue'),
     walkInRevenue: translate(locale, 'report_print_walk_in_revenue'),
+    cashRevenue: translate(locale, 'report_print_cash_revenue'),
+    onlineRevenue: translate(locale, 'report_print_online_revenue'),
     cancelledNoShows: translate(locale, 'report_print_cancelled_no_shows'),
     bookingsUnit: translate(locale, 'report_print_bookings_unit'),
     tableBookingId: translate(locale, 'report_print_table_booking_id'),

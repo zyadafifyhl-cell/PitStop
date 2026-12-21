@@ -657,7 +657,8 @@ export function WashOwnerPanel({ shop }: Props) {
         workspaceInitInFlightRef.current = false;
         hasHydratedWorkspaceRef.current = true;
       });
-    }, [refreshAll, shop.id]),
+      void refreshFinancials();
+    }, [refreshAll, refreshFinancials, shop.id]),
   );
 
   useEffect(() => {
@@ -2337,6 +2338,7 @@ export function WashOwnerPanel({ shop }: Props) {
               onChanged={() => {
                 void refreshFinancials();
               }}
+              onRefresh={refreshFinancials}
             />
             <OwnerSectionCard
               theme={theme}

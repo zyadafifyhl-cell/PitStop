@@ -34,6 +34,8 @@ export type ReportExportModel = {
     walkInCount: number;
     appRevenueEgp: number;
     walkInRevenueEgp: number;
+    cashRevenueEgp?: number;
+    onlineRevenueEgp?: number;
     cancelledNoShowCount: number;
   };
 };
@@ -65,6 +67,8 @@ type HtmlPayload = {
     walkInCount?: number;
     appRevenueEgp?: number;
     walkInRevenueEgp?: number;
+    cashRevenueEgp?: number;
+    onlineRevenueEgp?: number;
     cancelledNoShowCount?: number;
   };
   rows?: HtmlPayloadRow[];
@@ -137,6 +141,8 @@ export function buildReportExportModelFromSavedHtml(html: string): ReportExportM
               walkInCount: payload.insights.walkInCount ?? 0,
               appRevenueEgp: money(payload.insights.appRevenueEgp ?? 0),
               walkInRevenueEgp: money(payload.insights.walkInRevenueEgp ?? 0),
+              cashRevenueEgp: money(payload.insights.cashRevenueEgp ?? 0),
+              onlineRevenueEgp: money(payload.insights.onlineRevenueEgp ?? 0),
               cancelledNoShowCount: payload.insights.cancelledNoShowCount ?? 0,
             }
           : undefined,
@@ -198,6 +204,8 @@ function deriveInsightsFromExportModel(model: ReportExportModel) {
     walkInCount: walkRows.length,
     appRevenueEgp: appRows.reduce((sum, row) => sum + row.revenueEgp, 0),
     walkInRevenueEgp: walkRows.reduce((sum, row) => sum + row.revenueEgp, 0),
+    cashRevenueEgp: model.grossRevenue,
+    onlineRevenueEgp: 0,
     cancelledNoShowCount: 0,
     locale,
   });

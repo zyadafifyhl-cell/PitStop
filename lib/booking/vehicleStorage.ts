@@ -77,6 +77,8 @@ async function writeLocalCache(customerId: string, rows: CustomerVehicle[], acti
       `${LEGACY_PROFILE_PREFIX}${customerId}`,
       JSON.stringify({ carType: primary.makeModel }),
     );
+  } else {
+    await AsyncStorage.removeItem(`${LEGACY_PROFILE_PREFIX}${customerId}`);
   }
 }
 
@@ -254,31 +256,41 @@ export async function updateCustomerVehicle(
 }
 
 export async function removeCustomerVehicle(customerId: string, vehicleId: string): Promise<CustomerVehicle[]> {
+  const key = bucket(customerId);
+  const localRows = await readLocalVehicles(customerId);
+  const activeMap = await readActiveMap();
+  const localActiveId = activeMap[key] ?? localRows.find((row) => row.isActive)?.id ?? null;
+  const remoteActiveId = await getActiveUserVehicleIdRemote(customerId);
+  const deletedWasActive =
+    localActiveId === vehicleId ||
+    remoteActiveId === vehicleId ||
+    localRows.some((row) => row.id === vehicleId && row.isActive);
+
   const remoteRemoved = await removeUserVehicleRemote(customerId, vehicleId);
+  let remaining = localRows.filter((row) => row.id !== vehicleId);
+
   if (remoteRemoved) {
-    const rows = await listCustomerVehicles(customerId);
-    const activeId = (await getActiveUserVehicleIdRemote(customerId)) ?? rows[0]?.id ?? null;
-    await writeLocalCache(customerId, rows, activeId);
-    return rows;
+    remaining = await listUserVehiclesRemote(customerId);
   }
 
-  const map = await readMap();
-  const key = bucket(customerId);
-  map[key] = (map[key] ?? []).filter((row) => row.id !== vehicleId);
-  await writeMap(map);
-  const primary = map[key]?.[0];
-  const activeMap = await readActiveMap();
-  if (activeMap[key] === vehicleId) {
-    if (primary) activeMap[key] = primary.id;
-    else delete activeMap[key];
-    await writeActiveMap(activeMap);
+  const currentStillPresent =
+    !!localActiveId && localActiveId !== vehicleId && remaining.some((row) => row.id === localActiveId);
+  const nextActiveId = remaining.length
+    ? deletedWasActive || !currentStillPresent
+      ? remaining[0].id
+      : localActiveId
+    : null;
+
+  if (remoteRemoved && nextActiveId) {
+    await setActiveUserVehicleRemote(customerId, nextActiveId);
+    remaining = remaining.map((row) => ({ ...row, isActive: row.id === nextActiveId }));
+  } else if (remaining.length) {
+    remaining = remaining.map((row) => ({ ...row, isActive: row.id === nextActiveId }));
   }
-  if (primary) {
-    await AsyncStorage.setItem(`${LEGACY_PROFILE_PREFIX}${customerId}`, JSON.stringify({ carType: primary.makeModel }));
-  } else {
-    await AsyncStorage.removeItem(`${LEGACY_PROFILE_PREFIX}${customerId}`);
-  }
-  return map[key] ?? [];
+
+  // Write the post-delete cache before any later list/sync so a removed vehicle cannot be restored.
+  await writeLocalCache(customerId, remaining, nextActiveId);
+  return remaining;
 }
 
 export async function getActiveVehicle(customerId: string): Promise<CustomerVehicle | null> {
@@ -286,8 +298,8 @@ export async function getActiveVehicle(customerId: string): Promise<CustomerVehi
   if (!rows.length) return null;
 
   const activeId = await getActiveVehicleId(customerId);
-  if (!activeId) return rows.find((row) => row.isActive) ?? null;
-  return rows.find((row) => row.id === activeId) ?? null;
+  if (!activeId) return rows.find((row) => row.isActive) ?? rows[0] ?? null;
+  return rows.find((row) => row.id === activeId) ?? rows.find((row) => row.isActive) ?? rows[0] ?? null;
 }
 
 export async function loadVehiclePickerState(customerId: string): Promise<{
