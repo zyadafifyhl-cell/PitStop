@@ -37,6 +37,7 @@ import {
 } from '@/lib/booking/storage';
 import type { Booking, Shop, ShopExtras, ShopService } from '@/lib/booking/types';
 import { useDataChanges } from '@/lib/data/dataChanges';
+import { createWalkInPosOrder } from '@/lib/posRepository';
 import { logAndGetSafeErrorMessage } from '@/lib/errors/userError';
 import type { Locale } from '@/lib/i18n/strings';
 import { openPhone } from '@/lib/linking/contact';
@@ -169,6 +170,23 @@ export function BayScheduleBoard({
         scheduledAt,
         initialStatus: 'confirmed',
       });
+      if (payload.serviceId && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.serviceId)) {
+        try {
+          await createWalkInPosOrder({
+            shopId: shop.id,
+            serviceId: payload.serviceId,
+            price: payload.servicePriceEgp,
+            carType: payload.carType,
+            fullName: payload.customerName,
+            bookingId: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(booking.id)
+              ? booking.id
+              : undefined,
+            paymentMethod: payload.paymentMethod === 'online' ? 'instapay' : 'cash',
+          });
+        } catch (posError) {
+          console.warn('createWalkInPosOrder', posError);
+        }
+      }
       setWalkInTime(null);
       userAlert(t('bay_walk_in_ok'), '');
       onCreated?.(booking);

@@ -1,7 +1,7 @@
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { router, useFocusEffect, type Href } from 'expo-router';
-import React, { useCallback, useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View, type ScrollViewInstance } from 'react-native';
 
 import { CompactProfileCard } from '@/components/account/CompactProfileCard';
 import { PrivacySettingsModal } from '@/components/settings/PrivacySettingsModal';
@@ -12,6 +12,7 @@ import { useCustomerAuth } from '@/context/CustomerAuthContext';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme, useThemePreference } from '@/context/ThemePreferenceContext';
 import { useAppSignOut } from '@/lib/auth/useAppSignOut';
+import { registerScrollTarget } from '@/lib/navigation/scrollAppToTop';
 import { formatEgp } from '@/lib/booking/reporting';
 import { getMyPenaltyBalance } from '@/lib/booking/storage';
 import {
@@ -51,6 +52,13 @@ export default function SettingsScreen() {
     }, [customer?.id, isGuest]),
   );
 
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  useEffect(() => {
+    return registerScrollTarget({
+      scrollTo: (options) => scrollRef.current?.scrollTo(options),
+    });
+  }, []);
+
   const themeLabel = preference === 'dark' ? t('settings_theme_dark') : t('settings_theme_light');
   const languageLabel = locale === 'ar' ? t('settings_language_arabic') : t('settings_language_english');
 
@@ -81,7 +89,7 @@ export default function SettingsScreen() {
     : '';
 
   return (
-    <ScrollView style={[styles.screen, { backgroundColor: theme.bg }]} contentContainerStyle={styles.content}>
+    <ScrollView ref={scrollRef} style={[styles.screen, { backgroundColor: theme.bg }]} contentContainerStyle={styles.content}>
       {customer && !isGuest ? (
         <CompactProfileCard
           name={customer.name}

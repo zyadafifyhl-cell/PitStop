@@ -2,13 +2,15 @@ import { APP_BRAND_NAME } from '@/constants/Brand';
 import {
   computeOperationalInsights,
   formatEgp,
+  formatReportGeneratedAt,
   renderOperationalInsightsGridHtml,
 } from '@/lib/booking/reporting';
-import { getReportPrintLabels } from '@/lib/booking/reportPrintLabels';
+import { formatReportCustomerName, getReportPrintLabels } from '@/lib/booking/reportPrintLabels';
 import type { Locale } from '@/lib/i18n/strings';
 
 export type ReportExportRow = {
   bookingId: string;
+  customerName: string;
   dateText: string;
   typeText: string;
   revenueEgp: number;
@@ -38,6 +40,7 @@ export type ReportExportModel = {
 
 type HtmlPayloadRow = {
   bookingId?: string;
+  customerName?: string;
   dateText?: string;
   serviceType?: string;
   amountEgp?: number;
@@ -88,12 +91,6 @@ function resolveLocale(value: unknown): Locale {
   return value === 'ar' ? 'ar' : 'en';
 }
 
-function formatOrderNumber(rawId: string): string {
-  const compact = rawId.replaceAll(/[^a-zA-Z0-9]/g, '');
-  const short = compact.slice(0, 8);
-  return short ? `#${short}` : '#--------';
-}
-
 function parseMoney(text: string): number {
   const normalized = text
     .replaceAll(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
@@ -114,6 +111,7 @@ export function buildReportExportModelFromSavedHtml(html: string): ReportExportM
       const payload = JSON.parse(payloadNode.textContent) as HtmlPayload;
       const rows = (payload.rows ?? []).map((row, index) => ({
         bookingId: row.bookingId || `row-${index + 1}`,
+        customerName: formatReportCustomerName(row.customerName),
         dateText: row.dateText || '-',
         typeText: row.serviceType || 'App',
         revenueEgp: money(row.amountEgp ?? 0),
@@ -122,7 +120,10 @@ export function buildReportExportModelFromSavedHtml(html: string): ReportExportM
         shopName: payload.shopName || APP_BRAND_NAME,
         reportTitle: payload.reportTitle || 'Bookings Report',
         rangeLabel: payload.rangeLabel || '-',
-        generatedAtText: payload.generatedAt || new Date().toLocaleString(),
+        generatedAtText: formatReportGeneratedAt(
+          payload.generatedAt || new Date(),
+          resolveLocale(payload.locale),
+        ),
         locale: resolveLocale(payload.locale),
         grossRevenue: money(payload.totals?.gross ?? 0),
         platformFee: money(payload.totals?.fee ?? 0),
@@ -154,7 +155,7 @@ export function buildReportExportModelFromSavedHtml(html: string): ReportExportM
       const typeText = cells[2]?.textContent?.trim() || 'App';
       // Ledger columns: #, scheduled, source, service, phone, car, color, status, price, fee, net
       const revenueEgp = parseMoney(cells[8]?.textContent ?? cells[7]?.textContent ?? '');
-      return { bookingId, dateText, typeText, revenueEgp };
+      return { bookingId, customerName: '', dateText, typeText, revenueEgp };
     })
     .filter((row): row is ReportExportRow => !!row);
 
@@ -167,7 +168,7 @@ export function buildReportExportModelFromSavedHtml(html: string): ReportExportM
     shopName: APP_BRAND_NAME,
     reportTitle: title,
     rangeLabel: '-',
-    generatedAtText: new Date().toLocaleString(),
+    generatedAtText: formatReportGeneratedAt(new Date(), 'en'),
     grossRevenue,
     platformFee,
     netEarnings: netEarnings || Math.max(0, grossRevenue - platformFee),
@@ -212,7 +213,7 @@ function buildReportPrintHtml(model: ReportExportModel): string {
     ? model.rows
         .map(
           (row) => `<tr>
-  <td class="col-booking">${escapeHtml(formatOrderNumber(row.bookingId))}</td>
+  <td class="col-customer">${escapeHtml(formatReportCustomerName(row.customerName))}</td>
   <td>${escapeHtml(row.dateText)}</td>
   <td>${typeBadgeHtml(row.typeText)}</td>
   <td class="col-revenue">${escapeHtml(formatMoney(row.revenueEgp, locale))}</td>
@@ -334,8 +335,11 @@ function buildReportPrintHtml(model: ReportExportModel): string {
       border: 1px solid #E2E8F0;
       box-shadow: 0 10px 28px rgba(8, 13, 26, 0.18);
     }
-    .metric-card--net .label { color: rgba(197, 209, 227, 0.82); }
-    .metric-card--net .value { color: var(--green); font-size: 24px; }
+    .metric-card--net .label,
+    .metric-card--net .value {
+      color: #FFFFFF !important;
+    }
+    .metric-card--net .value { font-size: 24px; }
     .section-title {
       margin: 0 0 12px;
       font-size: 12px;
@@ -400,7 +404,7 @@ function buildReportPrintHtml(model: ReportExportModel): string {
     tbody tr:last-child td { border-bottom: none; }
     tbody tr:nth-child(even) td { background: #fafbfc; }
     tbody tr:nth-child(odd) td { background: #fff; }
-    .col-booking { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: 0.2px; font-weight: 600; }
+    .col-customer { font-weight: 600; word-break: break-word; }
     .col-revenue { white-space: nowrap; font-weight: 700; color: #0F172A; font-variant-numeric: tabular-nums; }
     .badge {
       display: inline-flex;
@@ -425,9 +429,13 @@ function buildReportPrintHtml(model: ReportExportModel): string {
     }
     .empty-row td { text-align: center; padding: 24px; color: var(--muted); }
     @media print {
-      html, body, table, td, th, .metric-card, .report-header, .badge {
+      html, body, table, td, th, .metric-card, .metric-card--net, .metric-card--net .label, .metric-card--net .value, .report-header, .badge {
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
+      }
+      .metric-card--net .label,
+      .metric-card--net .value {
+        color: #FFFFFF !important;
       }
       body { padding: 0; }
       .report-shell { padding: 12px 12px 0; max-width: none; }
@@ -468,7 +476,7 @@ function buildReportPrintHtml(model: ReportExportModel): string {
       </div>
       <div class="meta-item">
         <div class="meta-label">${escapeHtml(labels.generatedAt)}</div>
-        <div class="meta-value">${escapeHtml(model.generatedAtText)}</div>
+        <div class="meta-value">${escapeHtml(formatReportGeneratedAt(model.generatedAtText, locale))}</div>
       </div>
     </section>
 
@@ -494,10 +502,10 @@ function buildReportPrintHtml(model: ReportExportModel): string {
       <table>
         <thead>
           <tr>
-            <th style="width: 18%">${escapeHtml(labels.tableBookingId)}</th>
-            <th style="width: 42%">${escapeHtml(labels.tableDate)}</th>
+            <th style="width: 28%">${escapeHtml(labels.tableCustomer)}</th>
+            <th style="width: 34%">${escapeHtml(labels.tableDate)}</th>
             <th style="width: 14%">${escapeHtml(labels.tableType)}</th>
-            <th style="width: 26%">${escapeHtml(labels.tableRevenue)}</th>
+            <th style="width: 24%">${escapeHtml(labels.tableRevenue)}</th>
           </tr>
         </thead>
         <tbody>${tableRows}</tbody>

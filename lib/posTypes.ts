@@ -29,6 +29,8 @@ export type FinanceTrendPoint = {
 
 export type FinanceActivityKind = 'sale' | 'supplies' | 'payroll' | 'rent' | 'fee' | 'operations';
 
+export type FinanceSaleTender = 'cash' | 'visa' | 'online';
+
 export type FinanceActivityRow = {
   id: string;
   at?: string;
@@ -37,6 +39,16 @@ export type FinanceActivityRow = {
   status: 'paid' | 'pending' | 'posted';
   amount: number;
   direction: 'in' | 'out';
+  source?: 'walk_in' | 'app';
+  tender?: FinanceSaleTender;
+  carModel?: string;
+  customerName?: string;
+  serviceName?: string;
+  serviceNameAr?: string;
+  employeeName?: string;
+  note?: string;
+  expenseCategory?: string;
+  payrollType?: PayrollRecordType;
 };
 
 export type FinanceReceivableRow = {
@@ -170,6 +182,7 @@ export type ShopAnalytics = {
   payroll: number;
   employeeCommissions: number;
   pitstopFees: number;
+  appCommission: number;
   pitstopFeesDue: number;
   uncollected: number;
   unpaidOrders: number;
@@ -192,6 +205,7 @@ export const EMPTY_SHOP_ANALYTICS: ShopAnalytics = {
   payroll: 0,
   employeeCommissions: 0,
   pitstopFees: 0,
+  appCommission: 0,
   pitstopFeesDue: 0,
   uncollected: 0,
   unpaidOrders: 0,
@@ -213,12 +227,13 @@ export const DEMO_SHOP_ANALYTICS: ShopAnalytics = {
   rent: 350,
   payroll: 1100,
   employeeCommissions: 180,
-  pitstopFees: 196,
-  pitstopFeesDue: 196,
+  pitstopFees: 245,
+  appCommission: 245,
+  pitstopFeesDue: 245,
   uncollected: 850,
   unpaidOrders: 600,
   pendingCredits: 250,
-  netProfit: 1694,
+  netProfit: 1645,
   usedFallbackRange: false,
   isDemo: true,
 };

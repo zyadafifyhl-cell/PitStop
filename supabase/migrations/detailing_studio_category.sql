@@ -605,6 +605,7 @@ begin
     'payroll', v_payroll,
     'employeeCommissions', v_commissions,
     'pitstopFees', v_fees,
+    'appCommission', v_fees,
     'pitstopFeesDue', v_fees_due,
     'uncollected', v_remaining + v_unpaid + v_credits,
     'unpaidOrders', v_remaining + v_unpaid,

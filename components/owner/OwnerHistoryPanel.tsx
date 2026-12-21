@@ -33,12 +33,13 @@ import {
   filterRevenueBookings,
   formatEgp,
   formatRangeLabel,
+  formatReportGeneratedAt,
   normalizeBookingMoney,
   resolveCustomRange,
   resolveLastNDaysRange,
   toYmdLocal,
 } from '@/lib/booking/reporting';
-import { reportBookingSourceLabel } from '@/lib/booking/reportPrintLabels';
+import { formatReportCustomerName, reportBookingSourceLabel } from '@/lib/booking/reportPrintLabels';
 import type { Booking, Shop } from '@/lib/booking/types';
 import { insertShopReportHistory } from '@/lib/booking/reportHistoryRepository';
 import type { WashCenterNotification } from '@/lib/booking/wash/types';
@@ -90,6 +91,7 @@ export function OwnerHistoryPanel({
   });
   const [reportEndYmd, setReportEndYmd] = useState(() => toYmdLocal(new Date()));
   const [lastDaysInput, setLastDaysInput] = useState('30');
+  const [selectedRange, setSelectedRange] = useState<ReportQuickPreset | 'custom'>('30d');
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
@@ -259,6 +261,7 @@ export function OwnerHistoryPanel({
     setLastDaysInput(String(days));
     setReportStartYmd(toYmdLocal(range.start));
     setReportEndYmd(toYmdLocal(range.end));
+    setSelectedRange(preset);
   }
 
   function applyLastDaysRange() {
@@ -270,6 +273,7 @@ export function OwnerHistoryPanel({
     }
     setReportStartYmd(toYmdLocal(range.start));
     setReportEndYmd(toYmdLocal(range.end));
+    setSelectedRange(days === 1 ? 'today' : days === 7 ? '7d' : days === 30 ? '30d' : 'custom');
   }
 
   function onMerchantNoShowOverride(booking: Booking) {
@@ -428,7 +432,7 @@ export function OwnerHistoryPanel({
           shopName: locale === 'ar' ? shop.nameAr : shop.name,
           reportTitle: t(`${prefix}_title`),
           rangeLabel,
-          generatedAtText: new Date().toLocaleString(locale === 'ar' ? 'ar-EG' : 'en-EG'),
+          generatedAtText: formatReportGeneratedAt(new Date(), locale),
           grossRevenue: scopedFinancialTotals.gross,
           platformFee: scopedFinancialTotals.fee,
           netEarnings: scopedFinancialTotals.net,
@@ -448,6 +452,7 @@ export function OwnerHistoryPanel({
             const money = normalizeBookingMoney(booking, { estimateMissing: false });
             return {
               bookingId: booking.id || `#${index + 1}`,
+              customerName: formatReportCustomerName(booking.customerName),
               dateText: formatBookingDateTime(booking.scheduledAt, locale),
               typeText: sourceLabel,
               revenueEgp: money.servicePriceEgp,
@@ -577,15 +582,28 @@ export function OwnerHistoryPanel({
       {mode !== 'history' ? (
         <View style={[styles.reportCard, { borderColor: theme.border, backgroundColor: theme.card }]}>
           <Text style={[styles.sectionTitle, { color: theme.text }]}>{t(`${prefix}_title`)}</Text>
-          <View style={styles.presetRow}>
-            {reportQuickPresets.map((preset) => (
-              <Pressable
-                key={preset.id}
-                onPress={() => applyQuickPreset(preset.id)}
-                style={[styles.presetChip, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
-                <Text style={[styles.presetChipText, { color: theme.text }]}>{preset.label}</Text>
-              </Pressable>
-            ))}
+          <View style={[styles.presetRow, isRTL && styles.rowRtl]}>
+            {reportQuickPresets.map((preset) => {
+              const active = selectedRange === preset.id;
+              return (
+                <Pressable
+                  key={preset.id}
+                  onPress={() => applyQuickPreset(preset.id)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  style={[
+                    styles.presetChip,
+                    {
+                      borderColor: active ? theme.accent : theme.border,
+                      backgroundColor: active ? theme.accent : theme.bgElevated,
+                    },
+                  ]}>
+                  <Text style={[styles.presetChipText, { color: active ? theme.onAccent : theme.accent }]}>
+                    {preset.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
           {branchOptions?.length ? (
             <View>
@@ -622,7 +640,10 @@ export function OwnerHistoryPanel({
           <View style={styles.dateRow}>
             <BookingDatePicker
               valueYmd={reportStartYmd}
-              onChangeYmd={setReportStartYmd}
+              onChangeYmd={(ymd) => {
+                setReportStartYmd(ymd);
+                setSelectedRange('custom');
+              }}
               locale={locale}
               label={t(`${prefix}_start_date`)}
               pickHint={t('book_date_pick_hint')}
@@ -633,7 +654,10 @@ export function OwnerHistoryPanel({
             />
             <BookingDatePicker
               valueYmd={reportEndYmd}
-              onChangeYmd={setReportEndYmd}
+              onChangeYmd={(ymd) => {
+                setReportEndYmd(ymd);
+                setSelectedRange('custom');
+              }}
               locale={locale}
               label={t(`${prefix}_end_date`)}
               pickHint={t('book_date_pick_hint')}
@@ -644,17 +668,24 @@ export function OwnerHistoryPanel({
             />
           </View>
           <Text style={[styles.inlineTitle, { color: theme.text }]}>{t(`${prefix}_last_n_days`)}</Text>
-          <View style={styles.lastDaysRow}>
+          <View style={[styles.lastDaysRow, isRTL && styles.rowRtl]}>
             <TextInput
               value={lastDaysInput}
               onChangeText={setLastDaysInput}
               keyboardType="number-pad"
               placeholder={t(`${prefix}_days_placeholder`)}
               placeholderTextColor={theme.textDim}
-              style={[fieldStyle, styles.lastDaysInput]}
+              style={[
+                fieldStyle,
+                styles.lastDaysInput,
+                selectedRange === 'custom' ? { borderColor: theme.accent } : null,
+              ]}
             />
-            <Pressable onPress={applyLastDaysRange} style={[styles.secondaryBtn, { borderColor: theme.border }]}>
-              <Text style={[styles.secondaryBtnText, { color: theme.text }]}>{t(`${prefix}_apply_days`)}</Text>
+            <Pressable
+              onPress={applyLastDaysRange}
+              accessibilityRole="button"
+              style={[styles.applyBtn, { backgroundColor: theme.accent }]}>
+              <Text style={[styles.applyBtnText, { color: theme.onAccent }]}>{t(`${prefix}_apply_days`)}</Text>
             </Pressable>
           </View>
           <Text style={[styles.summary, { color: theme.textMuted }]}>
@@ -927,6 +958,8 @@ const styles = StyleSheet.create({
   inlineTitle: { fontSize: 14, fontWeight: '700', marginTop: 4 },
   lastDaysRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   lastDaysInput: { flex: 1 },
+  applyBtn: { borderRadius: 9, paddingHorizontal: 16, paddingVertical: 10, alignItems: 'center', justifyContent: 'center' },
+  applyBtnText: { fontSize: 13, fontWeight: '700', letterSpacing: 0.4 },
   field: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
   summary: { fontSize: 13, lineHeight: 19 },
   moneyLine: { fontSize: 14, fontWeight: '700' },

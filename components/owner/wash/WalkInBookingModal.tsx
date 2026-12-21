@@ -21,6 +21,7 @@ import { formatEgp, normalizeBookingMoney } from '@/lib/booking/reporting';
 import { formatShopServicePrice } from '@/lib/booking/shopServicePrice';
 import { isSlotFullError } from '@/lib/booking/bayCapacity';
 import { createWalkInBooking, resolveCustomerIdByPhoneRemote } from '@/lib/booking/storage';
+import { WalkInPaymentPills, type WalkInPayChoice } from '@/components/owner/pos/WalkInPaymentPills';
 import { createWalkInPosOrder, listShopCustomers } from '@/lib/posRepository';
 import { POS_CAR_TYPES, type ShopPosCustomer } from '@/lib/posTypes';
 import { listStoreProductsByShop } from '@/lib/store/productRepository';
@@ -88,6 +89,7 @@ export function WalkInBookingModal({
   const [depositPaid, setDepositPaid] = useState('');
   const [chassisNumber, setChassisNumber] = useState('');
   const [deliveryDate, setDeliveryDate] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<WalkInPayChoice>('cash');
 
   const activeServices = useMemo(
     () => services.filter((service) => service.active && service.visible !== false).sort((a, b) => a.sortOrder - b.sortOrder),
@@ -150,6 +152,7 @@ export function WalkInBookingModal({
     setDepositPaid('');
     setChassisNumber('');
     setDeliveryDate('');
+    setPaymentMethod('cash');
     setBusy(false);
     setResolvingCustomer(false);
     setResolvedCustomerId(undefined);
@@ -289,6 +292,7 @@ export function WalkInBookingModal({
             carChassisNumber: detailing ? chassisNumber.trim() || undefined : undefined,
             estimatedDeliveryDate: detailing && deliveryDate.trim() ? new Date(deliveryDate.trim()).toISOString() : undefined,
             workflowStage: detailing ? 'in_progress' : undefined,
+            paymentMethod: paymentMethod === 'online' ? 'instapay' : 'cash',
           });
           posSaved = true;
         } catch (posError) {
@@ -610,6 +614,8 @@ export function WalkInBookingModal({
                 </View>
               ) : null}
 
+              <WalkInPaymentPills value={paymentMethod} onChange={setPaymentMethod} />
+
               <Pressable
                 onPress={onSubmitForm}
                 disabled={busy || activeServices.length === 0}
@@ -658,18 +664,22 @@ export function WalkInBookingModal({
                     {formatEgp(invoiceMoney.servicePriceEgp, locale)}
                   </Text>
                 </View>
-                <View style={styles.invoiceRow}>
-                  <Text style={[styles.invoiceLabel, { color: theme.textMuted }]}>{t('walk_in_invoice_fee')}</Text>
-                  <Text style={[styles.invoiceValue, { color: theme.textMuted, textAlign: isRTL ? 'left' : 'right' }]}>
-                    {formatEgp(invoiceMoney.platformFeeEgp, locale)}
-                  </Text>
-                </View>
-                <View style={styles.invoiceRow}>
-                  <Text style={[styles.invoiceTotalLabel, { color: theme.text }]}>{t('walk_in_invoice_net')}</Text>
-                  <Text style={[styles.invoiceTotalValue, { color: theme.accent, textAlign: isRTL ? 'left' : 'right' }]}>
-                    {formatEgp(invoiceMoney.ownerNetEgp, locale)}
-                  </Text>
-                </View>
+                {invoiceMoney.platformFeeEgp > 0 ? (
+                  <>
+                    <View style={styles.invoiceRow}>
+                      <Text style={[styles.invoiceLabel, { color: theme.textMuted }]}>{t('walk_in_invoice_fee')}</Text>
+                      <Text style={[styles.invoiceValue, { color: theme.textMuted, textAlign: isRTL ? 'left' : 'right' }]}>
+                        {formatEgp(invoiceMoney.platformFeeEgp, locale)}
+                      </Text>
+                    </View>
+                    <View style={styles.invoiceRow}>
+                      <Text style={[styles.invoiceTotalLabel, { color: theme.text }]}>{t('walk_in_invoice_net')}</Text>
+                      <Text style={[styles.invoiceTotalValue, { color: theme.accent, textAlign: isRTL ? 'left' : 'right' }]}>
+                        {formatEgp(invoiceMoney.ownerNetEgp, locale)}
+                      </Text>
+                    </View>
+                  </>
+                ) : null}
                 <Text style={[styles.invoiceStatus, { color: theme.accent }]}>{t('walk_in_invoice_status')}</Text>
               </View>
               <Pressable onPress={onCloseModal} style={[styles.primaryBtn, { backgroundColor: theme.accent }]}>

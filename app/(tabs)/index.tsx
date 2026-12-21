@@ -3,12 +3,13 @@ import { useFocusEffect } from 'expo-router';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   Text,
   TextInput,
@@ -19,6 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatVehicleDisplay } from '@/components/customer/ActiveVehiclePicker';
 import { useDataChanges } from '@/lib/data/dataChanges';
+import { registerScrollTarget } from '@/lib/navigation/scrollAppToTop';
 import { CustomerNotificationsBell } from '@/components/customer/CustomerNotificationsBell';
 import { PitStopEgWordmark } from '@/components/ui/PitStopEgWordmark';
 import { BRAND_COBALT } from '@/constants/Brand';
@@ -603,6 +605,13 @@ export default function HomeScreen() {
   const HOME = useMemo(() => homeColors(theme), [theme]);
   const styles = useMemo(() => createHomeStyles(HOME), [HOME]);
   const { customer, isGuest } = useCustomerAuth();
+  const scrollRef = useRef<ScrollViewInstance>(null);
+
+  useEffect(() => {
+    return registerScrollTarget({
+      scrollTo: (options) => scrollRef.current?.scrollTo(options),
+    });
+  }, []);
   const { ready: catalogReady, version: catalogVersion } = useShopCatalog();
   const [nextBookingSnapshot, setNextBookingSnapshot] = useState<Booking | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -739,7 +748,7 @@ export default function HomeScreen() {
 
   return (
     <View style={[styles.screen, { backgroundColor: HOME.bg }]}>
-      <ScrollView style={styles.scroll} showsVerticalScrollIndicator={false}>
+      <ScrollView ref={scrollRef} style={styles.scroll} showsVerticalScrollIndicator={false}>
         <View style={[styles.hero, { height: heroHeight }]}>
           <Image
             source={nativeLanding ? LANDING_MOBILE : LANDING_WEB}

@@ -1,5 +1,6 @@
 import type { Locale } from '@/lib/i18n/strings';
 import { tp, translate } from '@/lib/i18n/strings';
+import { toTitleCaseLabelTrimmed } from '@/lib/text/titleCaseLabel';
 
 export type ReportPrintLabels = {
   executiveTitle: string;
@@ -12,12 +13,15 @@ export type ReportPrintLabels = {
   operationalInsights: string;
   aov: string;
   channelSplit: string;
+  appPct: string;
+  walkInPct: string;
   vehiclesServiced: string;
   appRevenue: string;
   walkInRevenue: string;
   cancelledNoShows: string;
   bookingsUnit: string;
   tableBookingId: string;
+  tableCustomer: string;
   tableDate: string;
   tableType: string;
   tableRevenue: string;
@@ -65,12 +69,15 @@ export function getReportPrintLabels(locale: Locale): ReportPrintLabels {
     operationalInsights: translate(locale, 'report_print_operational_insights'),
     aov: translate(locale, 'report_print_aov'),
     channelSplit: translate(locale, 'report_print_channel_split'),
+    appPct: translate(locale, 'report_print_app_pct'),
+    walkInPct: translate(locale, 'report_print_walk_in_pct'),
     vehiclesServiced: translate(locale, 'report_print_vehicles_serviced'),
     appRevenue: translate(locale, 'report_print_app_revenue'),
     walkInRevenue: translate(locale, 'report_print_walk_in_revenue'),
     cancelledNoShows: translate(locale, 'report_print_cancelled_no_shows'),
     bookingsUnit: translate(locale, 'report_print_bookings_unit'),
     tableBookingId: translate(locale, 'report_print_table_booking_id'),
+    tableCustomer: translate(locale, 'report_print_table_customer'),
     tableDate: translate(locale, 'report_print_table_date'),
     tableType: translate(locale, 'report_print_table_type'),
     tableRevenue: translate(locale, 'report_print_table_revenue'),
@@ -124,4 +131,28 @@ export function reportBookingSourceLabel(locale: Locale, isWalkIn: boolean): str
   return isWalkIn
     ? translate(locale, 'report_print_badge_walk_in')
     : translate(locale, 'report_print_badge_app');
+}
+
+const REPORT_CUSTOMER_PLACEHOLDERS = new Set([
+  'walk_in',
+  'walk-in',
+  'walk in',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'undefined',
+  '-',
+  '—',
+]);
+
+/** Title Case customer name for report tables. Blank when missing or a placeholder. */
+export function formatReportCustomerName(value: string | null | undefined): string {
+  const trimmed = toTitleCaseLabelTrimmed(value);
+  if (!trimmed) return '';
+  if (REPORT_CUSTOMER_PLACEHOLDERS.has(trimmed.toLowerCase())) return '';
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
 }

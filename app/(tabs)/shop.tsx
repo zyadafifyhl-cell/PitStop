@@ -2,7 +2,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,6 +10,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   Text,
   TextInput,
@@ -52,6 +53,7 @@ import { formatShopServicePrice } from '@/lib/booking/shopServicePrice';
 import { promptMerchantNoShowOverride } from '@/lib/booking/merchantBookingOverride';
 import { useShopAuth } from '@/context/ShopAuthContext';
 import { useAppSignOut } from '@/lib/auth/useAppSignOut';
+import { registerScrollTarget, scrollAppToTop } from '@/lib/navigation/scrollAppToTop';
 import { showCustomConfirm } from '@/lib/ui/CustomConfirmProvider';
 import { userAlert, userConfirm } from '@/lib/ui/userAlert';
 import { bookingStatusLabel, buildScheduledIso, DEFAULT_WORK_CLOSE, DEFAULT_WORK_OPEN, formatBookingDateTime, formatShopScheduleLine, shopTypeLabel, toDateYmd } from '@/lib/booking/format';
@@ -140,6 +142,19 @@ export default function ShopScreen() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [panelTab, setPanelTab] = useState<'workspace' | 'history'>('workspace');
   const [storeAdminTab, setStoreAdminTab] = useState<OwnerShellTabId>('dashboard');
+  const storeScrollRef = useRef<ScrollViewInstance>(null);
+
+  useEffect(() => {
+    return registerScrollTarget({
+      scrollTo: (options) => storeScrollRef.current?.scrollTo(options),
+    });
+  }, []);
+
+  useEffect(() => {
+    scrollAppToTop();
+    const frame = requestAnimationFrame(() => scrollAppToTop());
+    return () => cancelAnimationFrame(frame);
+  }, [storeAdminTab]);
   const [storeOrderFilter, setStoreOrderFilter] = useState<StoreOrderListFilter>('all');
   const [storeInventoryFilter, setStoreInventoryFilter] = useState<StoreInventoryListFilter>('all');
   const [focusStoreOrderId, setFocusStoreOrderId] = useState<string | null>(null);
@@ -1366,6 +1381,7 @@ export default function ShopScreen() {
     return (
       <View style={[styles.screen, { backgroundColor: theme.bg }]}>
         <ScrollView
+          ref={storeScrollRef}
           style={styles.screen}
           contentContainerStyle={[
             styles.page,
@@ -1514,6 +1530,7 @@ export default function ShopScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       <ScrollView
+        ref={storeScrollRef}
         style={styles.screen}
         contentContainerStyle={[
           styles.page,

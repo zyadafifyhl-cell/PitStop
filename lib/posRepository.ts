@@ -14,6 +14,7 @@ import {
     type PeakWeekdayBucket,
     type PosJobOrder,
     type PosOrderItemInput,
+    type PosPaymentMethod,
     type PosShift,
     type PosWorkflowStage,
     type ShopAnalytics,
@@ -88,6 +89,19 @@ export async function listShopCustomers(shopId: string, query?: string): Promise
   return (data as Record<string, unknown>[]).map(mapCustomer);
 }
 
+export async function getLatestPosShift(shopId: string): Promise<PosShift | null> {
+  const supabase = getSupabase();
+  if (!supabase) return null;
+  const { data } = await supabase
+    .from('pos_shifts')
+    .select('*')
+    .eq('shop_id', shopId)
+    .order('opened_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return data ? mapShift(data as Record<string, unknown>) : null;
+}
+
 export async function getOpenPosShift(shopId: string): Promise<PosShift | null> {
   const supabase = getSupabase();
   if (!supabase) return null;
@@ -141,6 +155,7 @@ export async function createWalkInPosOrder(input: {
   carChassisNumber?: string;
   estimatedDeliveryDate?: string;
   workflowStage?: PosWorkflowStage;
+  paymentMethod?: PosPaymentMethod;
 }): Promise<string> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase is not configured');
@@ -161,10 +176,15 @@ export async function createWalkInPosOrder(input: {
     })),
     p_booking_id: input.bookingId ?? null,
     p_payment_status: (input.remainingBalance ?? 0) > 0 ? 'unpaid' : 'paid',
+    p_payment_method: input.paymentMethod ?? 'cash',
   };
   let { data, error } = await supabase.rpc('pos_create_walk_in_order', rpcPayload);
+  if (error && (error.code === 'PGRST202' || String(error.message ?? '').includes('p_payment_method'))) {
+    const { p_payment_method: _paymentMethod, ...withoutMethod } = rpcPayload;
+    ({ data, error } = await supabase.rpc('pos_create_walk_in_order', withoutMethod));
+  }
   if (error && (error.code === 'PGRST202' || String(error.message ?? '').includes('p_payment_status'))) {
-    const { p_payment_status: _paymentStatus, ...legacyPayload } = rpcPayload;
+    const { p_payment_status: _paymentStatus, p_payment_method: _method, ...legacyPayload } = rpcPayload;
     ({ data, error } = await supabase.rpc('pos_create_walk_in_order', legacyPayload));
   }
   if (error || typeof data !== 'string') {
@@ -287,13 +307,28 @@ export async function logEmployeePayroll(input: {
     await logShopExpense({
       shopId: input.shopId,
       category: 'labor_advance',
-      itemName: 'Employee cash advance',
+      itemName: input.notes?.trim() || 'Employee cash advance',
       amount: input.amount,
       notes: input.notes,
       deductCash: true,
     });
+  } else if (input.type === 'daily_wage' || input.type === 'monthly_salary') {
+    await deductOpenShiftCash(input.shopId, input.amount);
   }
   emitDataChange('finance');
+}
+
+async function deductOpenShiftCash(shopId: string, amount: number) {
+  const supabase = getSupabase();
+  if (!supabase || !(amount > 0)) return;
+  const shift = await getOpenPosShift(shopId);
+  if (!shift) return;
+  const { error } = await supabase
+    .from('pos_shifts')
+    .update({ system_cash_expected: Math.max(0, shift.systemCashExpected - amount) })
+    .eq('id', shift.id)
+    .eq('status', 'open');
+  if (error) throw error;
 }
 
 export async function updateEmployeePayRates(input: {
@@ -330,7 +365,8 @@ function mapAnalytics(row: Record<string, unknown>, extras?: Partial<ShopAnalyti
     rent: num(row.rent),
     payroll: num(row.payroll),
     employeeCommissions: num(row.employeeCommissions),
-    pitstopFees: num(row.pitstopFees),
+    pitstopFees: num(row.appCommission ?? row.pitstopFees),
+    appCommission: num(row.appCommission ?? row.pitstopFees),
     pitstopFeesDue: num(row.pitstopFeesDue),
     uncollected: num(row.uncollected),
     unpaidOrders: num(row.unpaidOrders),
@@ -596,6 +632,7 @@ async function fetchShopAnalyticsFallback(shopId: string, fromIso: string, toIso
     payroll,
     employeeCommissions,
     pitstopFees,
+    appCommission: pitstopFees,
     pitstopFeesDue: pitstopFees,
     uncollected: unpaidOrders + pendingCredits,
     unpaidOrders,
@@ -704,6 +741,17 @@ function money(row: Record<string, unknown>, ...keys: string[]): number {
   for (const key of keys) {
     if (row[key] != null) return num(row[key]);
   }
+  return 0;
+}
+
+function nestedRecord(value: unknown): Record<string, unknown> | null {
+  const row = Array.isArray(value) ? value[0] : value;
+  return row && typeof row === 'object' ? (row as Record<string, unknown>) : null;
+}
+
+function collectedOrderAmount(row: Record<string, unknown>): number {
+  if (num(row.deposit_paid) > 0) return num(row.deposit_paid);
+  if (row.payment_status === 'paid') return num(row.total_amount) || num(row.price);
   return 0;
 }
 
@@ -1004,63 +1052,169 @@ export async function fetchFinanceTrend(
   return points;
 }
 
+function localYmd(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function saleAmount(row: Record<string, unknown>): number {
+  const collected = collectedOrderAmount(row);
+  if (collected > 0) return collected;
+  return num(row.total_amount) || num(row.price);
+}
+
+function tenderFromMethod(method: unknown): FinanceActivityRow['tender'] {
+  const value = String(method ?? 'cash');
+  if (value === 'instapay') return 'visa';
+  if (value === 'cash') return 'cash';
+  return 'online';
+}
+
 export async function fetchFinanceActivity(
   shopId: string,
   fromIso: string,
   toIso: string,
+  options?: { limit?: number },
 ): Promise<FinanceActivityRow[]> {
   const supabase = getSupabase();
   if (!supabase) return [];
   const from = new Date(fromIso);
   const to = new Date(toIso);
+  const limit = options?.limit ?? 200;
 
   const [ordersRes, expensesRes, payrollRes, bookingsRes] = await Promise.all([
     supabase
       .from('pos_orders')
-      .select('id, source, price, total_amount, created_at, payment_status, status')
+      .select(
+        'id, source, booking_id, price, total_amount, created_at, payment_status, status, payment_method, car_type, deposit_paid, customers(full_name), branch_services(name, name_ar)',
+      )
       .eq('shop_id', shopId)
-      .eq('status', 'completed')
+      .neq('status', 'cancelled')
       .gte('created_at', fromIso)
       .lt('created_at', toIso)
       .order('created_at', { ascending: false })
-      .limit(40),
+      .limit(limit),
     supabase
       .from('shop_expenses')
-      .select('id, category, item_name, title, amount, created_at, recorded_at')
+      .select('id, category, item_name, title, notes, amount, created_at, recorded_at')
       .eq('shop_id', shopId)
       .order('recorded_at', { ascending: false })
-      .limit(80),
+      .limit(limit),
     supabase
       .from('employee_payroll_records')
-      .select('id, type, amount, date, notes')
+      .select('id, type, amount, date, notes, created_at, branch_employees(full_name)')
       .eq('shop_id', shopId)
-      .gte('date', fromIso.slice(0, 10))
-      .lt('date', toIso.slice(0, 10))
+      .gte('date', localYmd(from))
+      .lt('date', localYmd(to))
       .order('date', { ascending: false })
-      .limit(40),
+      .limit(Math.max(120, limit)),
     supabase
       .from('bookings')
-      .select('id, platform_fee_egp, scheduled_at, service_name, status, booking_type')
+      .select(
+        'id, platform_fee_egp, scheduled_at, created_at, service_name, service_name_ar, status, booking_type, customer_name, car_type, final_amount_paid_egp, service_price_egp, total_price',
+      )
       .eq('shop_id', shopId)
-      .eq('booking_type', 'app')
+      .in('booking_type', ['app', 'walk_in'])
       .in('status', ['done', 'confirmed', 'in_progress'])
       .gte('scheduled_at', fromIso)
       .lt('scheduled_at', toIso)
       .order('scheduled_at', { ascending: false })
-      .limit(40),
+      .limit(limit),
   ]);
 
-  const sales: FinanceActivityRow[] = ((ordersRes.data ?? []) as Record<string, unknown>[]).map((row) => ({
-    id: `sale:${row.id}`,
-    at: isoOrUndefined(row.created_at),
-    description: row.source === 'walk_in' ? 'walk_in' : 'app',
-    category: 'sale',
-    status: row.payment_status === 'unpaid' ? 'pending' : 'paid',
-    amount: money(row, 'total_amount', 'price'),
-    direction: 'in',
-  }));
+  let orderRows = (ordersRes.data ?? []) as Record<string, unknown>[];
+  if (ordersRes.error) {
+    const fallbackOrders = await supabase
+      .from('pos_orders')
+      .select('id, source, booking_id, price, total_amount, created_at, payment_status, status, payment_method, car_type, deposit_paid')
+      .eq('shop_id', shopId)
+      .neq('status', 'cancelled')
+      .gte('created_at', fromIso)
+      .lt('created_at', toIso)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    orderRows = (fallbackOrders.data ?? []) as Record<string, unknown>[];
+  }
 
-  const expenses: FinanceActivityRow[] = ((expensesRes.data ?? []) as Record<string, unknown>[])
+  let expenseRows = (expensesRes.data ?? []) as Record<string, unknown>[];
+  if (expensesRes.error) {
+    const fallbackExpenses = await supabase
+      .from('shop_expenses')
+      .select('id, category, item_name, title, amount, created_at, recorded_at')
+      .eq('shop_id', shopId)
+      .order('recorded_at', { ascending: false })
+      .limit(limit);
+    expenseRows = (fallbackExpenses.data ?? []) as Record<string, unknown>[];
+  }
+
+  let payrollRows = (payrollRes.data ?? []) as Record<string, unknown>[];
+  if (payrollRes.error) {
+    const fallbackPayroll = await supabase
+      .from('employee_payroll_records')
+      .select('id, type, amount, date, notes')
+      .eq('shop_id', shopId)
+      .gte('date', localYmd(from))
+      .lt('date', localYmd(to))
+      .order('date', { ascending: false })
+      .limit(Math.max(120, limit));
+    payrollRows = (fallbackPayroll.data ?? []) as Record<string, unknown>[];
+  }
+
+  let bookingRows = (bookingsRes.data ?? []) as Record<string, unknown>[];
+  if (bookingsRes.error) {
+    const fallbackBookings = await supabase
+      .from('bookings')
+      .select('id, platform_fee_egp, scheduled_at, service_name, status, booking_type')
+      .eq('shop_id', shopId)
+      .in('booking_type', ['app', 'walk_in'])
+      .in('status', ['done', 'confirmed', 'in_progress'])
+      .gte('scheduled_at', fromIso)
+      .lt('scheduled_at', toIso)
+      .order('scheduled_at', { ascending: false })
+      .limit(limit);
+    bookingRows = (fallbackBookings.data ?? []) as Record<string, unknown>[];
+  }
+
+  const walkInCreated = await supabase
+    .from('bookings')
+    .select(
+      'id, platform_fee_egp, scheduled_at, created_at, service_name, service_name_ar, status, booking_type, customer_name, car_type, final_amount_paid_egp, service_price_egp, total_price',
+    )
+    .eq('shop_id', shopId)
+    .eq('booking_type', 'walk_in')
+    .in('status', ['done', 'confirmed', 'in_progress'])
+    .gte('created_at', fromIso)
+    .lt('created_at', toIso)
+    .limit(limit);
+  if (!walkInCreated.error) {
+    const seen = new Set(bookingRows.map((row) => String(row.id)));
+    for (const row of (walkInCreated.data ?? []) as Record<string, unknown>[]) {
+      if (!seen.has(String(row.id))) bookingRows.push(row);
+    }
+  }
+
+  const sales: FinanceActivityRow[] = orderRows.map((row) => {
+    const service = nestedRecord(row.branch_services);
+    const customer = nestedRecord(row.customers);
+    return {
+      id: `sale:${row.id}`,
+      at: isoOrUndefined(row.created_at),
+      description: row.source === 'walk_in' ? 'walk_in' : 'app',
+      category: 'sale' as const,
+      status: row.payment_status === 'unpaid' ? ('pending' as const) : ('paid' as const),
+      amount: saleAmount(row),
+      direction: 'in' as const,
+      source: row.source === 'walk_in' ? ('walk_in' as const) : ('app' as const),
+      tender: row.payment_method ? tenderFromMethod(row.payment_method) : undefined,
+      carModel: row.car_type ? String(row.car_type) : undefined,
+      customerName: customer?.full_name ? String(customer.full_name) : undefined,
+      serviceName: service?.name ? String(service.name) : undefined,
+      serviceNameAr: service?.name_ar ? String(service.name_ar) : undefined,
+    };
+  });
+
+  const expenses: FinanceActivityRow[] = expenseRows
     .filter((row) => inRange(new Date(String(row.created_at ?? row.recorded_at ?? '')), from, to))
     .map((row) => {
       const category = String(row.category ?? 'other');
@@ -1072,42 +1226,165 @@ export async function fetchFinanceActivity(
             : category === 'raw_materials'
               ? 'supplies'
               : 'operations';
+      const itemName = String(row.item_name || row.title || category);
+      const note = row.notes ? String(row.notes) : undefined;
+      const personNote = itemName.includes(' · ') ? itemName.split(' · ')[0] : '';
       return {
         id: `exp:${row.id}`,
         at: isoOrUndefined(row.recorded_at ?? row.created_at),
-        description: String(row.item_name || row.title || category),
+        description: itemName,
         category: kind,
         status: 'posted' as const,
         amount: num(row.amount),
         direction: 'out' as const,
+        expenseCategory: category,
+        note,
+        employeeName: personNote || undefined,
       };
     });
 
-  const payroll: FinanceActivityRow[] = ((payrollRes.data ?? []) as Record<string, unknown>[]).map((row) => ({
-    id: `pay:${row.id}`,
-    at: isoOrUndefined(row.date),
-    description: String(row.type || 'payroll'),
-    category: 'payroll',
-    status: 'posted',
-    amount: num(row.amount),
-    direction: 'out',
-  }));
+  const payroll: FinanceActivityRow[] = payrollRows
+    .filter((row) => row.type !== 'advance_deduction')
+    .map((row) => {
+      const employee = nestedRecord(row.branch_employees);
+      const employeeName = employee?.full_name ? String(employee.full_name) : undefined;
+      const note = row.notes ? String(row.notes) : undefined;
+      return {
+        id: `pay:${row.id}`,
+        at: isoOrUndefined(row.created_at ?? row.date),
+        description: String(row.type || 'payroll'),
+        category: 'payroll' as const,
+        status: 'posted' as const,
+        amount: num(row.amount),
+        direction: 'out' as const,
+        payrollType: String(row.type || 'daily_wage') as FinanceActivityRow['payrollType'],
+        employeeName,
+        note,
+        customerName: employeeName,
+      };
+    });
 
-  const fees: FinanceActivityRow[] = ((bookingsRes.data ?? []) as Record<string, unknown>[])
-    .filter((row) => num(row.platform_fee_egp) > 0)
+  const linkedBookingIds = new Set(
+    orderRows.map((row) => (row.booking_id ? String(row.booking_id) : '')).filter(Boolean),
+  );
+
+  const bookingSales: FinanceActivityRow[] = bookingRows.flatMap((row) => {
+    const walkIn = row.booking_type === 'walk_in';
+    if (walkIn && linkedBookingIds.has(String(row.id))) return [];
+    if (!walkIn && row.booking_type !== 'app') return [];
+    return [
+      {
+        id: `booking-sale:${row.id}`,
+        at: isoOrUndefined(walkIn ? row.created_at ?? row.scheduled_at : row.scheduled_at),
+        description: walkIn ? 'walk_in' : 'app',
+        category: 'sale' as const,
+        status: 'paid' as const,
+        amount: money(row, 'final_amount_paid_egp', 'service_price_egp', 'total_price'),
+        direction: 'in' as const,
+        source: walkIn ? ('walk_in' as const) : ('app' as const),
+        tender: walkIn ? ('cash' as const) : ('online' as const),
+        carModel: row.car_type ? String(row.car_type) : undefined,
+        customerName: row.customer_name ? String(row.customer_name) : undefined,
+        serviceName: row.service_name ? String(row.service_name) : undefined,
+        serviceNameAr: row.service_name_ar ? String(row.service_name_ar) : undefined,
+      },
+    ];
+  });
+
+  const fees: FinanceActivityRow[] = bookingRows
+    .filter((row) => row.booking_type === 'app' && num(row.platform_fee_egp) > 0)
     .map((row) => ({
       id: `fee:${row.id}`,
       at: isoOrUndefined(row.scheduled_at),
-      description: String(row.service_name || 'PitStop fee'),
+      description: String(row.service_name || 'App Commission'),
       category: 'fee' as const,
       status: 'posted' as const,
       amount: num(row.platform_fee_egp),
       direction: 'out' as const,
+      source: 'app' as const,
+      carModel: row.car_type ? String(row.car_type) : undefined,
+      customerName: row.customer_name ? String(row.customer_name) : undefined,
+      serviceName: row.service_name ? String(row.service_name) : undefined,
+      serviceNameAr: row.service_name_ar ? String(row.service_name_ar) : undefined,
     }));
 
-  return [...sales, ...expenses, ...payroll, ...fees]
-    .sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
-    .slice(0, 24);
+  return [...sales, ...bookingSales, ...expenses, ...payroll, ...fees]
+    .filter((row) => row.amount > 0)
+    .sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
+}
+
+/** Cash vs non-cash collected in the same window as shop analytics. Does not change shift math. */
+export async function fetchFinanceTenderSplit(
+  shopId: string,
+  fromIso: string,
+  toIso: string,
+): Promise<{ cash: number }> {
+  const supabase = getSupabase();
+  if (!supabase) return { cash: 0 };
+  const { data, error } = await supabase
+    .from('pos_orders')
+    .select('payment_method, payment_status, deposit_paid, total_amount, price')
+    .eq('shop_id', shopId)
+    .neq('status', 'cancelled')
+    .gte('created_at', fromIso)
+    .lt('created_at', toIso);
+  const rows = error
+    ? (((
+        await supabase
+          .from('pos_orders')
+          .select('payment_status, deposit_paid, total_amount, price')
+          .eq('shop_id', shopId)
+          .neq('status', 'cancelled')
+          .gte('created_at', fromIso)
+          .lt('created_at', toIso)
+      ).data ?? []) as Record<string, unknown>[])
+    : ((data ?? []) as Record<string, unknown>[]);
+  const cash = rows.reduce((sum, row) => {
+    if (String(row.payment_method ?? 'cash') !== 'cash') return sum;
+    return sum + saleAmount(row);
+  }, 0);
+  return { cash };
+}
+
+/** Display-only drawer expected: opening float plus cash orders in the shift window. Does not change close math. */
+export async function fetchShiftCashExpected(shopId: string, shift: PosShift): Promise<number> {
+  const supabase = getSupabase();
+  if (!supabase) return shift.systemCashExpected;
+  const endIso = shift.closedAt ?? new Date().toISOString();
+  const { data, error } = await supabase
+    .from('pos_orders')
+    .select('payment_method, payment_status, deposit_paid, total_amount, price')
+    .eq('shop_id', shopId)
+    .gte('created_at', shift.openedAt)
+    .lt('created_at', endIso);
+  if (error) return shift.systemCashExpected;
+  const cash = ((data ?? []) as Record<string, unknown>[]).reduce((sum, row) => {
+    if (String(row.payment_method ?? 'cash') !== 'cash') return sum;
+    return sum + collectedOrderAmount(row);
+  }, 0);
+  const [expensesRes, payrollRes] = await Promise.all([
+    supabase
+      .from('shop_expenses')
+      .select('amount, created_at, recorded_at')
+      .eq('shop_id', shopId),
+    supabase
+      .from('employee_payroll_records')
+      .select('type, amount, date')
+      .eq('shop_id', shopId)
+      .gte('date', shift.openedAt.slice(0, 10)),
+  ]);
+  const opened = new Date(shift.openedAt).getTime();
+  const closed = new Date(endIso).getTime();
+  const expenseOut = ((expensesRes.data ?? []) as Record<string, unknown>[]).reduce((sum, row) => {
+    const at = new Date(String(row.recorded_at ?? row.created_at ?? '')).getTime();
+    if (!Number.isFinite(at) || at < opened || at >= closed) return sum;
+    return sum + num(row.amount);
+  }, 0);
+  const wageOut = ((payrollRes.data ?? []) as Record<string, unknown>[]).reduce((sum, row) => {
+    if (row.type === 'advance_deduction') return sum;
+    return sum + num(row.amount);
+  }, 0);
+  return Math.max(0, shift.openingCashFloat + cash - expenseOut - wageOut);
 }
 
 export async function fetchFinanceReceivables(shopId: string): Promise<FinanceReceivableRow[]> {

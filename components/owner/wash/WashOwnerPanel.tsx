@@ -109,8 +109,10 @@ import type { Booking, BookingStatus, Shop, ShopDayHours, ShopService } from '@/
 import { computeWashAnalytics, selectTodayShopBookings } from '@/lib/booking/wash/washAnalytics';
 import { currentMonthTimeframe, fetchPeakAnalytics } from '@/lib/posRepository';
 import { useOwnerNavLayout } from '@/lib/owner/ownerNavLayout';
+import { registerScrollTarget, scrollAppToTop } from '@/lib/navigation/scrollAppToTop';
 import { ShopFinanceOverview } from '@/components/owner/pos/ShopFinanceOverview';
 import { LogExpenseModal } from '@/components/owner/pos/LogExpenseModal';
+import { PayrollPayoutModal } from '@/components/owner/pos/PayrollPayoutModal';
 import { useShopAnalytics } from '@/lib/useShopAnalytics';
 import { useDataChanges } from '@/lib/data/dataChanges';
 import type { PeakHourBucket, PeakWeekdayBucket, ShopAnalyticsTimeframe } from '@/lib/posTypes';
@@ -395,6 +397,7 @@ export function WashOwnerPanel({ shop }: Props) {
   }, [pendingBranchSyncId]);
   const [walkInModalVisible, setWalkInModalVisible] = useState(false);
   const [expenseModalVisible, setExpenseModalVisible] = useState(false);
+  const [payrollModalVisible, setPayrollModalVisible] = useState(false);
   const [endShiftVisible, setEndShiftVisible] = useState(false);
   const [crmRefreshKey, setCrmRefreshKey] = useState(0);
   const [peakHours, setPeakHours] = useState<PeakHourBucket[]>([]);
@@ -412,6 +415,18 @@ export function WashOwnerPanel({ shop }: Props) {
   const [focusBookingId, setFocusBookingId] = useState<string | null>(null);
   const [pinnedBooking, setPinnedBooking] = useState<Booking | null>(null);
   const pageScrollRef = useRef<ScrollViewInstance>(null);
+
+  useEffect(() => {
+    return registerScrollTarget({
+      scrollTo: (options) => pageScrollRef.current?.scrollTo(options),
+    });
+  }, []);
+
+  useEffect(() => {
+    scrollAppToTop();
+    const frame = requestAnimationFrame(() => scrollAppToTop());
+    return () => cancelAnimationFrame(frame);
+  }, [group]);
 
   const orderNotifier = useMerchantOrderNotifier({
     shopId: shop.id,
@@ -2317,13 +2332,17 @@ export function WashOwnerPanel({ shop }: Props) {
               timeframe={financeTimeframe}
               onTimeframeChange={setFinanceTimeframe}
               onLogExpense={() => setExpenseModalVisible(true)}
-              onLogPayroll={() => setGroup('shop')}
+              onLogPayroll={() => setPayrollModalVisible(true)}
               onEndShift={canUseWalkInPos ? () => setEndShiftVisible(true) : undefined}
               onChanged={() => {
                 void refreshFinancials();
               }}
             />
-            <OwnerSectionCard theme={theme} title={t('pos_peak_title')} subtitle={t('pos_peak_lead')}>
+            <OwnerSectionCard
+              theme={theme}
+              title={t('pos_peak_title')}
+              subtitle={t('pos_peak_lead')}
+              style={styles.peakSection}>
               {analytics ? (
                 <PremiumFeatureGate shopId={shop.id} hint={t('premium_feature_analytics')}>
                   {isOwner ? (
@@ -2653,6 +2672,16 @@ export function WashOwnerPanel({ shop }: Props) {
         visible={expenseModalVisible}
         shopId={shop.id}
         onClose={() => setExpenseModalVisible(false)}
+        onSaved={() => {
+          void refreshFinancials();
+        }}
+      />
+
+      <PayrollPayoutModal
+        visible={payrollModalVisible}
+        shopId={shop.id}
+        employees={employees}
+        onClose={() => setPayrollModalVisible(false)}
         onSaved={() => {
           void refreshFinancials();
         }}
@@ -3415,6 +3444,9 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: 16,
     paddingBottom: 160,
+  },
+  peakSection: {
+    marginTop: 22,
   },
   bottomTabBar: {
     flexDirection: 'row',

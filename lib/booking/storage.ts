@@ -606,7 +606,8 @@ export async function createBooking(
     : options?.loyaltyCheckout;
   const chargedEgp = loyaltyCheckout?.finalAmountPaidEgp ?? servicePriceEgp;
 
-  const platformFeeEgp = computePlatformFee(chargedEgp, PLATFORM_FEE_RATE);
+  const platformFeeEgp =
+    bookingType === 'walk_in' ? 0 : computePlatformFee(chargedEgp, PLATFORM_FEE_RATE);
   const booking: Booking = {
     ...input,
     customerName: toTitleCaseLabelTrimmed(input.customerName) || undefined,

@@ -10,6 +10,7 @@ import { useShopAuth } from '@/context/ShopAuthContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
 import { listActiveCouponsForShop } from '@/lib/booking/couponRepository';
 import { getWashBranchState, type WashBranchContext } from '@/lib/booking/wash/washBranchStorage';
+import { formatReportGeneratedAt } from '@/lib/booking/reporting';
 import { buildReportExportModelFromSavedHtml, openReportPrintFrameWeb } from '@/lib/pdf/reportPrintWeb';
 import { listShopReportHistory } from '@/lib/booking/reportHistoryRepository';
 import type { WashCenterNotification } from '@/lib/booking/wash/types';
@@ -101,7 +102,7 @@ export default function WashReportsScreen() {
         ...model,
         shopName: locale === 'ar' ? shop.nameAr : shop.name,
         reportTitle: row.title || model.reportTitle,
-        generatedAtText: new Date(row.createdAt).toLocaleString(locale === 'ar' ? 'ar-EG' : 'en-EG'),
+        generatedAtText: formatReportGeneratedAt(row.createdAt, locale),
         locale: model.locale ?? locale,
       });
       return;

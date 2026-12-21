@@ -24,6 +24,7 @@ import { ThemePreferenceProvider, useThemePreference } from '@/context/ThemePref
 import { AppDialogProvider } from '@/lib/ui/AppDialogProvider';
 import { CustomConfirmProvider } from '@/lib/ui/CustomConfirmProvider';
 import { noteTabPath } from '@/lib/navigation/preserveTabStack';
+import { scrollAppToTop } from '@/lib/navigation/scrollAppToTop';
 
 export { ErrorBoundary } from 'expo-router';
 
@@ -72,6 +73,9 @@ function RootStack() {
 
   useEffect(() => {
     noteTabPath(focusedTabHref(pathname), normalizeAppPath(pathname));
+    scrollAppToTop();
+    const frame = requestAnimationFrame(() => scrollAppToTop());
+    return () => cancelAnimationFrame(frame);
   }, [pathname]);
 
   return (
@@ -107,6 +111,7 @@ function RootStack() {
         <Stack.Screen name="shop/wash-reports" options={{ title: t('wash_report_title') }} />
         <Stack.Screen name="shop/store-reports" options={{ title: t('store_reports_title') }} />
         <Stack.Screen name="shop/wash-history" options={{ title: t('wash_hub_tab_history') }} />
+        <Stack.Screen name="shop/transactions-history" options={{ title: t('pos_money_history') }} />
         <Stack.Screen name="shop/merchant-settings" options={{ title: t('merchant_settings_title') }} />
         <Stack.Screen name="shop/merchant-staff" options={{ title: t('merchant_settings_staff_row') }} />
         <Stack.Screen name="shop/merchant-services" options={{ title: t('merchant_settings_services_row') }} />

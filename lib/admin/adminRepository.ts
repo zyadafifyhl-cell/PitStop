@@ -81,10 +81,11 @@ export type PlatformStats = {
   completedBookingsCount: number;
 };
 
-const PLATFORM_FEE_RATE = 0.12;
+const PLATFORM_FEE_RATE = 0.15;
 
-function bookingPlatformFee(servicePrice: number, platformFee: number): number {
+function bookingPlatformFee(servicePrice: number, platformFee: number, bookingType?: string | null): number {
   const stored = Number(platformFee ?? 0);
+  if (bookingType === 'walk_in') return Math.max(0, stored);
   if (stored > 0) return stored;
   const gross = Number(servicePrice ?? 0);
   return Math.round(gross * PLATFORM_FEE_RATE * 100) / 100;
@@ -189,7 +190,7 @@ export async function fetchMerchantLedger(): Promise<MerchantLedgerRow[]> {
       .order('name'),
     supabase
       .from('bookings')
-      .select('shop_id, status, service_price_egp, platform_fee_egp, scheduled_at')
+      .select('shop_id, status, service_price_egp, platform_fee_egp, scheduled_at, booking_type')
       .eq('status', 'done'),
     supabase
       .from('penalty_collections')
@@ -212,7 +213,13 @@ export async function fetchMerchantLedger(): Promise<MerchantLedgerRow[]> {
 
     const grossRevenueEgp = shopDone.reduce((sum, row) => sum + Number(row.service_price_egp ?? 0), 0);
     const outstandingFeeEgp = shopDone.reduce(
-      (sum, row) => sum + bookingPlatformFee(Number(row.service_price_egp ?? 0), Number(row.platform_fee_egp ?? 0)),
+      (sum, row) =>
+        sum +
+        bookingPlatformFee(
+          Number(row.service_price_egp ?? 0),
+          Number(row.platform_fee_egp ?? 0),
+          row.booking_type,
+        ),
       0,
     );
     const outstandingPenaltyCollectionsEgp = (collectionsError ? [] : penaltyCollections ?? [])
@@ -476,7 +483,7 @@ export async function fetchPlatformStats(): Promise<PlatformStats> {
     supabase.from('bookings').select('id', { count: 'exact', head: true }).eq('status', 'done'),
     supabase
       .from('bookings')
-      .select('total_price, final_amount_paid_egp, service_price_egp, platform_fee_egp')
+      .select('total_price, final_amount_paid_egp, service_price_egp, platform_fee_egp, booking_type')
       .eq('status', 'done'),
   ]);
 
@@ -485,7 +492,7 @@ export async function fetchPlatformStats(): Promise<PlatformStats> {
   for (const row of revenueRes.data ?? []) {
     const gross = completedBookingGross(row);
     grossMerchandiseValueEgp += gross;
-    platformNetRevenueEgp += bookingPlatformFee(gross, Number(row.platform_fee_egp ?? 0));
+    platformNetRevenueEgp += bookingPlatformFee(gross, Number(row.platform_fee_egp ?? 0), row.booking_type);
   }
 
   return {

@@ -1,6 +1,6 @@
 import type { OfferType, ShopOffer } from '@/lib/booking/types';
 
-export const PLATFORM_FEE_RATE = 0.12;
+export const PLATFORM_FEE_RATE = 0.15;
 
 export function roundEgp(value: number): number {
   return Math.round(Math.max(0, value) * 100) / 100;

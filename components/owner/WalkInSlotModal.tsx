@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 
+import { WalkInPaymentPills, type WalkInPayChoice } from '@/components/owner/pos/WalkInPaymentPills';
 import { BOXED_OVERLAY } from '@/constants/Theme';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme } from '@/context/ThemePreferenceContext';
@@ -26,6 +27,7 @@ export type WalkInSlotPayload = {
   serviceNameAr?: string;
   servicePriceEgp: number;
   serviceDurationMinutes?: number;
+  paymentMethod: WalkInPayChoice;
 };
 
 type Props = {
@@ -53,6 +55,7 @@ export function WalkInSlotModal({
   const [customerName, setCustomerName] = useState('');
   const [customService, setCustomService] = useState('');
   const [serviceId, setServiceId] = useState<string | null>(services[0]?.id ?? null);
+  const [paymentMethod, setPaymentMethod] = useState<WalkInPayChoice>('cash');
 
   const activeServices = useMemo(
     () => services.filter((service) => service.active !== false && service.visible !== false),
@@ -65,6 +68,7 @@ export function WalkInSlotModal({
     setCustomerName('');
     setCustomService('');
     setServiceId(activeServices[0]?.id ?? null);
+    setPaymentMethod('cash');
   }, [visible, activeServices]);
 
   const selected = activeServices.find((service) => service.id === serviceId);
@@ -83,6 +87,7 @@ export function WalkInSlotModal({
       serviceNameAr: selected?.nameAr,
       servicePriceEgp: selected?.priceEgp ?? 0,
       serviceDurationMinutes: selected ? sumServicesDurationMinutes([selected]) : undefined,
+      paymentMethod,
     });
   }
 
@@ -157,6 +162,7 @@ export function WalkInSlotModal({
                 style={fieldStyle}
               />
             )}
+            <WalkInPaymentPills value={paymentMethod} onChange={setPaymentMethod} />
           </ScrollView>
           <View style={[styles.actions, isRTL && styles.rowRtl]}>
             <Pressable

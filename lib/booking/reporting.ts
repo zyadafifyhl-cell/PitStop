@@ -1,8 +1,9 @@
+import { PLATFORM_FEE_RATE } from '@/lib/booking/offerPricing';
 import type { Shop, Booking } from '@/lib/booking/types';
 import { APP_BRAND_NAME } from '@/constants/Brand';
 import {
   formatReportCancelledValue,
-  formatReportChannelSplitValue,
+  formatReportCustomerName,
   getReportPrintLabels,
   reportBookingSourceLabel,
 } from '@/lib/booking/reportPrintLabels';
@@ -77,9 +78,11 @@ export function normalizeBookingMoney(
     0,
     booking.servicePriceEgp ?? (estimateMissing ? estimateDefaultPriceEgp(booking.shopType) : 0),
   );
+  const walkIn = booking.bookingType === 'walk_in';
+  const fallbackFee = walkIn ? 0 : servicePriceEgp * PLATFORM_FEE_RATE;
   const platformFeeEgp = Math.max(
     0,
-    booking.platformFeeEgp ?? (priceMissing && !estimateMissing ? 0 : servicePriceEgp * 0.12),
+    booking.platformFeeEgp ?? (priceMissing && !estimateMissing ? 0 : fallbackFee),
   );
   const ownerNetEgp = Math.max(0, servicePriceEgp - platformFeeEgp);
   return { servicePriceEgp, platformFeeEgp, ownerNetEgp, priceMissing };
@@ -93,6 +96,28 @@ export function formatEgp(value: number, locale: 'en' | 'ar'): string {
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
   });
+}
+
+const REPORT_GENERATED_AT_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+};
+
+function stripTimestampSeconds(text: string): string {
+  return text.replace(/(\d{1,2}:\d{2}):\d{2}(?!\d)/g, '$1');
+}
+
+/** Executive report "Generated at" stamp: date + hour/minute, no seconds. */
+export function formatReportGeneratedAt(value: Date | string | number, locale: 'en' | 'ar' = 'en'): string {
+  const localeTag = locale === 'ar' ? 'ar-EG' : 'en-EG';
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isNaN(date.getTime())) {
+    return date.toLocaleString(localeTag, REPORT_GENERATED_AT_OPTIONS);
+  }
+  return typeof value === 'string' ? stripTimestampSeconds(value) : String(value);
 }
 
 export function dateFromYmdLocal(ymd: string): Date | null {
@@ -170,8 +195,10 @@ export function computeOperationalInsights(params: {
 }): {
   aovLabel: string;
   aovValue: string;
-  channelLabel: string;
-  channelValue: string;
+  appPctLabel: string;
+  appPctValue: string;
+  walkInPctLabel: string;
+  walkInPctValue: string;
   vehiclesLabel: string;
   vehiclesValue: string;
   appRevenueLabel: string;
@@ -204,12 +231,10 @@ export function computeOperationalInsights(params: {
   return {
     aovLabel: labels.aov,
     aovValue: formatEgp(aov, locale),
-    channelLabel: labels.channelSplit,
-    channelValue: formatReportChannelSplitValue(
-      locale,
-      formatReportPercent(appPct, locale),
-      formatReportPercent(walkPct, locale),
-    ),
+    appPctLabel: labels.appPct,
+    appPctValue: formatReportPercent(appPct, locale),
+    walkInPctLabel: labels.walkInPct,
+    walkInPctValue: formatReportPercent(walkPct, locale),
     vehiclesLabel: labels.vehiclesServiced,
     vehiclesValue: revenueCount.toLocaleString(locale === 'ar' ? 'ar-EG' : 'en-EG'),
     appRevenueLabel: labels.appRevenue,
@@ -228,8 +253,12 @@ export function renderOperationalInsightsGridHtml(insights: ReturnType<typeof co
         <div class="value">${escapeHtml(insights.aovValue)}</div>
       </div>
       <div class="insight-card">
-        <div class="label">${escapeHtml(insights.channelLabel)}</div>
-        <div class="value">${escapeHtml(insights.channelValue)}</div>
+        <div class="label">${escapeHtml(insights.appPctLabel)}</div>
+        <div class="value">${escapeHtml(insights.appPctValue)}</div>
+      </div>
+      <div class="insight-card">
+        <div class="label">${escapeHtml(insights.walkInPctLabel)}</div>
+        <div class="value">${escapeHtml(insights.walkInPctValue)}</div>
       </div>
       <div class="insight-card">
         <div class="label">${escapeHtml(insights.vehiclesLabel)}</div>
@@ -276,8 +305,9 @@ export function buildOwnerReportHtml(params: {
   let missingPriceCount = 0;
   const totals = { gross: 0, fee: 0, net: 0 };
   const htmlRows: string[] = [];
-  const payloadRows: Array<{
+  const     payloadRows: Array<{
     bookingId: string;
+    customerName: string;
     dateText: string;
     serviceType: string;
     amountEgp: number;
@@ -351,6 +381,7 @@ export function buildOwnerReportHtml(params: {
 
     payloadRows.push({
       bookingId: booking.id,
+      customerName: formatReportCustomerName(booking.customerName),
       dateText: when,
       serviceType: sourceLabel,
       amountEgp: money.servicePriceEgp,
@@ -362,7 +393,7 @@ export function buildOwnerReportHtml(params: {
   const rows = htmlRows.join('');
   const appCount = bookings.length - walkInCount;
 
-  const generatedLabel = generatedAt.toLocaleString(isAr ? 'ar-EG' : 'en-EG');
+  const generatedLabel = formatReportGeneratedAt(generatedAt, locale);
   const reportPayload = safeJsonForHtml({
     shopName: isAr ? shop.nameAr : shop.name,
     reportTitle: labels.bookingsTitle,
@@ -595,8 +626,11 @@ export function buildOwnerReportHtml(params: {
       border: 1px solid #E2E8F0;
       box-shadow: 0 10px 28px rgba(8, 13, 26, 0.18);
     }
-    .metric-card--net .label { color: rgba(197, 209, 227, 0.82) !important; }
-    .metric-card--net .value { color: var(--green) !important; font-size: 26px; }
+    .metric-card--net .label,
+    .metric-card--net .value {
+      color: #FFFFFF !important;
+    }
+    .metric-card--net .value { font-size: 26px; }
     .insights-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -718,9 +752,13 @@ export function buildOwnerReportHtml(params: {
       font-size: 13px;
     }
     @media print {
-      html, body, table, td, th, .metric-card, .stat-card, .report-header, .badge {
+      html, body, table, td, th, .metric-card, .metric-card--net, .metric-card--net .label, .metric-card--net .value, .stat-card, .report-header, .badge {
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
+      }
+      .metric-card--net .label,
+      .metric-card--net .value {
+        color: #FFFFFF !important;
       }
       body { padding: 0; }
       .report-shell { padding: 12px 12px 0; max-width: none; }
