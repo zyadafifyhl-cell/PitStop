@@ -27,9 +27,8 @@ import { buildMoneyExcel } from '@/lib/export/moneyExcel';
 import {
   fetchFinanceActivity,
   fetchFinanceTenderSplit,
-  fetchShiftCashExpected,
+  fetchMoneyDrawerExpected,
   fetchShopAnalytics,
-  getLatestPosShift,
   monthTimeframeDate,
   rangeForAnalyticsTimeframe,
   recentMonthTimeframes,
@@ -63,6 +62,7 @@ type Props = {
   onLogExpense?: () => void;
   onLogPayroll?: () => void;
   onEndShift?: () => void;
+  onStartShift?: () => void;
   onChanged?: () => void;
   onRefresh?: () => void | Promise<void>;
 };
@@ -76,10 +76,11 @@ export function ShopFinanceOverview({
   onLogExpense,
   onLogPayroll,
   onEndShift,
+  onStartShift,
   onRefresh,
 }: Props) {
   const theme = useAppTheme();
-  const { t, locale, isRTL } = useI18n();
+  const { t, tp, locale, isRTL } = useI18n();
   const { width } = useWindowDimensions();
   const stacked = width < 720;
   const [rangeOpen, setRangeOpen] = useState(false);
@@ -133,21 +134,17 @@ export function ShopFinanceOverview({
       const fromIso = range.from.toISOString();
       const toIso = range.to.toISOString();
       const today = rangeForAnalyticsTimeframe('today');
-      const [nextAnalytics, nextActivity, nextShift, tender] = await Promise.all([
+      const [nextAnalytics, nextActivity, tender, drawer] = await Promise.all([
         fetchShopAnalytics(shopId, fromIso, toIso, { allowFallbackRange: true }),
         fetchFinanceActivity(shopId, today.from.toISOString(), today.to.toISOString()),
-        getLatestPosShift(shopId),
         fetchFinanceTenderSplit(shopId, fromIso, toIso),
+        fetchMoneyDrawerExpected(shopId),
       ]);
       setBoardAnalytics(nextAnalytics);
       setActivity(nextActivity);
-      setShift(nextShift);
+      setShift(drawer.shift);
       setCashSales(tender.cash);
-      if (nextShift) {
-        setExpectedCash(await fetchShiftCashExpected(shopId, nextShift));
-      } else {
-        setExpectedCash(null);
-      }
+      setExpectedCash(drawer.expectedCash);
     } finally {
       setRefreshing(false);
     }
@@ -383,14 +380,19 @@ export function ShopFinanceOverview({
                 <Text style={[styles.endBtnText, { color: theme.onAccent }]}>{t('pos_shift_end_button')}</Text>
               </Pressable>
             ) : null}
+            {onStartShift && shift?.status !== 'open' ? (
+              <Pressable onPress={onStartShift} style={[styles.endBtn, { backgroundColor: theme.accent }]}>
+                <Text style={[styles.endBtnText, { color: theme.onAccent }]}>{t('pos_shift_start_button')}</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
-        {!shift ? (
+        {expectedCash == null && shift?.status !== 'open' ? (
           <Text style={[styles.empty, { color: theme.textMuted }, isRTL && styles.rtl]}>{t('pos_finance_cash_none')}</Text>
         ) : (
           <>
             <Text style={[styles.floatLine, { color: theme.textMuted }, isRTL && styles.rtl]}>
-              {t('pos_shift_opening_float')} · {formatEgp(shift.openingCashFloat, locale)}
+              {t('pos_shift_opening_float')} · {formatEgp(shift?.openingCashFloat ?? 0, locale)}
             </Text>
             <View style={[styles.drawerGrid, stacked && styles.summaryStack, isRTL && !stacked && styles.rowRtl]}>
               <DrawerStat
@@ -423,10 +425,10 @@ export function ShopFinanceOverview({
                         },
                       ]}>
                       {difference > 0
-                        ? `${t('pos_money_surplus')} · ${formatEgp(difference, locale)}`
+                        ? tp('pos_shift_variance_over', { amount: formatEgp(difference, locale) })
                         : difference < 0
-                          ? `${t('pos_money_shortage')} · ${formatEgp(Math.abs(difference), locale)}`
-                          : t('pos_money_balanced')}
+                          ? tp('pos_shift_variance_short', { amount: formatEgp(Math.abs(difference), locale) })
+                          : t('pos_shift_variance_exact')}
                     </Text>
                   </View>
                 )}

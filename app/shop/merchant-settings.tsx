@@ -14,6 +14,7 @@ import {
 
 import { CompactProfileCard } from '@/components/account/CompactProfileCard';
 import { MerchantNavRow } from '@/components/owner/merchant/MerchantNavRow';
+import { SettingsToggleRow } from '@/components/ui/SettingsToggleRow';
 import { useI18n } from '@/context/I18nContext';
 import { useShopAuth } from '@/context/ShopAuthContext';
 import { useAppTheme, useThemePreference } from '@/context/ThemePreferenceContext';
@@ -46,8 +47,6 @@ export default function MerchantSettingsScreen() {
     staff?.role === 'owner' || staff?.role === 'branch_manager'
       ? t('wash_role_owner')
       : t('merchant_settings_role_unknown');
-  const themeLabel = preference === 'dark' ? t('settings_theme_dark') : t('settings_theme_light');
-
   const loadBranch = useCallback(async () => {
     if (!shop) {
       setLoading(false);
@@ -162,22 +161,29 @@ export default function MerchantSettingsScreen() {
         <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
           {t('merchant_settings_preferences_title')}
         </Text>
-        <MerchantNavRow
-          theme={theme}
+        <SettingsToggleRow
           icon="language"
           label={t('merchant_settings_language_row')}
-          subtitle={locale === 'ar' ? t('merchant_settings_language_current_ar') : t('merchant_settings_language_current_en')}
-          onPress={() => {
-            void setLocale(locale === 'ar' ? 'en' : 'ar');
+          value={locale}
+          options={[
+            { id: 'en', label: t('settings_lang_en_short') },
+            { id: 'ar', label: t('settings_lang_ar_short') },
+          ]}
+          onChange={(next) => {
+            void setLocale(next);
           }}
         />
-        <MerchantNavRow
-          theme={theme}
+        <SettingsToggleRow
           icon="adjust"
           label={t('settings_theme_title')}
-          subtitle={themeLabel}
-          onPress={() => setPreference(preference === 'dark' ? 'light' : 'dark')}
-          showDivider={false}
+          value={preference}
+          options={[
+            { id: 'light', label: t('settings_theme_light_short'), icon: 'sun-o' },
+            { id: 'dark', label: t('settings_theme_dark_short'), icon: 'moon-o' },
+          ]}
+          onChange={(next) => {
+            void setPreference(next);
+          }}
         />
       </View>
 

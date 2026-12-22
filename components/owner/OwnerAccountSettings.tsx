@@ -5,6 +5,7 @@ import * as Linking from 'expo-linking';
 import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { MerchantNavRow } from '@/components/owner/merchant/MerchantNavRow';
+import { SettingsToggleRow } from '@/components/ui/SettingsToggleRow';
 import { OwnerShopAreaCard } from '@/components/owner/OwnerShopAreaCard';
 import { useI18n } from '@/context/I18nContext';
 import { useAppTheme, useThemePreference } from '@/context/ThemePreferenceContext';
@@ -25,8 +26,6 @@ export function OwnerAccountSettings({ extraPreferenceRows = [] }: Props) {
   const { t, locale, setLocale, isRTL } = useI18n();
   const { preference, setPreference } = useThemePreference();
   const { signOut, busy: signingOut } = useAppSignOut();
-  const themeLabel = preference === 'dark' ? t('settings_theme_dark') : t('settings_theme_light');
-
   async function clearLocalPitstopCache() {
     try {
       const keys = await AsyncStorage.getAllKeys();
@@ -102,24 +101,29 @@ export function OwnerAccountSettings({ extraPreferenceRows = [] }: Props) {
         <Text style={[styles.groupLabel, { color: theme.textMuted }, isRTL && styles.textRtl]}>
           {t('merchant_settings_preferences_title')}
         </Text>
-        <MerchantNavRow
-          theme={theme}
+        <SettingsToggleRow
           icon="language"
           label={t('merchant_settings_language_row')}
-          subtitle={locale === 'ar' ? t('merchant_settings_language_current_ar') : t('merchant_settings_language_current_en')}
-          onPress={() => {
-            void setLocale(locale === 'ar' ? 'en' : 'ar');
+          value={locale}
+          options={[
+            { id: 'en', label: t('settings_lang_en_short') },
+            { id: 'ar', label: t('settings_lang_ar_short') },
+          ]}
+          onChange={(next) => {
+            void setLocale(next);
           }}
         />
-        <MerchantNavRow
-          theme={theme}
+        <SettingsToggleRow
           icon="adjust"
           label={t('settings_theme_title')}
-          subtitle={themeLabel}
-          onPress={() => {
-            void setPreference(preference === 'dark' ? 'light' : 'dark');
+          value={preference}
+          options={[
+            { id: 'light', label: t('settings_theme_light_short'), icon: 'sun-o' },
+            { id: 'dark', label: t('settings_theme_dark_short'), icon: 'moon-o' },
+          ]}
+          onChange={(next) => {
+            void setPreference(next);
           }}
-          showDivider={extraPreferenceRows.length > 0}
         />
         {extraPreferenceRows.map((row, index) => (
           <MerchantNavRow

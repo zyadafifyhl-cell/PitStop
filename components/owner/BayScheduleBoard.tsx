@@ -26,7 +26,15 @@ import {
   type LiveDayBayCell,
 } from '@/lib/booking/liveDayBayGrid';
 import { promptMerchantNoShowOverride } from '@/lib/booking/merchantBookingOverride';
-import { lockedBaysInBlock, listSlotLocksForDay, lockSlot, unlockSlot, type SlotLock } from '@/lib/booking/slotLocks';
+import {
+  findBaySlotLock,
+  listSlotLocksForDay,
+  lockBaySlot,
+  lockedBayIndexesInBlock,
+  lockedBaysInBlock,
+  unlockBaySlot,
+  type SlotLock,
+} from '@/lib/booking/slotLocks';
 import { buildSlotsForShopDate, type TimeSlotOption } from '@/lib/booking/shopSchedule';
 import {
   completeBookingService,
@@ -89,7 +97,7 @@ export function BayScheduleBoard({
   const [walkInTime, setWalkInTime] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [locks, setLocks] = useState<SlotLock[]>([]);
-  const [lockBusyTime, setLockBusyTime] = useState<string | null>(null);
+  const [lockBusyKey, setLockBusyKey] = useState<string | null>(null);
   const [selectedBookingId, setSelectedBookingId] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
@@ -130,22 +138,33 @@ export function BayScheduleBoard({
     ? bookings.find((booking) => booking.id === selectedBookingId) ?? null
     : null;
 
-  async function onToggleLock(slot: TimeSlotOption) {
-    if (!branchId || lockBusyTime) return;
+  async function onToggleBayLock(slot: TimeSlotOption, bayIndex: number) {
+    if (!branchId || lockBusyKey) return;
     const slotStartIso = buildScheduledIso(dateYmd, slot.time);
-    if (!slotStartIso) return;
-    setLockBusyTime(slot.time);
+    const slotStartMs = slotStartLocalMs(dateYmd, slot.time);
+    if (!slotStartIso || slotStartMs == null) return;
+    const busyKey = `${slot.time}:${bayIndex}`;
+    setLockBusyKey(busyKey);
     try {
-      if (slot.lock) {
-        await unlockSlot(slot.lock.id);
+      const locked = !!findBaySlotLock(locks, slotStartMs, bayIndex, slot.totalBays);
+      if (locked) {
+        await unlockBaySlot({
+          shopId: shop.id,
+          branchId,
+          slotStartIso,
+          slotStartMs,
+          bayIndex,
+          totalBays: slot.totalBays,
+          locks,
+        });
       } else {
-        await lockSlot({ shopId: shop.id, branchId, slotStartIso });
+        await lockBaySlot({ shopId: shop.id, branchId, slotStartIso, bayIndex });
       }
       await loadLocks();
     } catch (error) {
       userAlert(t('bay_lock_fail'), logAndGetSafeErrorMessage(error, t, 'bay.lock'));
     } finally {
-      setLockBusyTime(null);
+      setLockBusyKey(null);
     }
   }
 
@@ -327,21 +346,19 @@ export function BayScheduleBoard({
               <View style={styles.slotStack}>
               {slots.map((slot) => {
                 const slotMs = slotStartLocalMs(dateYmd, slot.time) ?? 0;
-                const lockedCount = lockedBaysInBlock(locks, slotMs, slot.totalBays);
+                const lockedIndexes = lockedBayIndexesInBlock(locks, slotMs, slot.totalBays);
                 const cells = buildLiveDayBayCells({
                   bookings,
                   dateYmd,
                   timeHm: slot.time,
                   totalBays: slot.totalBays,
-                  lockedBays: lockedCount,
+                  lockedBays: lockedIndexes.size,
+                  lockedBayIndexes: lockedIndexes,
                   branchId,
                   assignment,
                 });
                 const occupied = countOccupiedLiveBays(cells) + cells.filter((cell) => cell.kind === 'locked').length;
                 const isCurrent = nowMs >= slotMs && nowMs < slotMs + 30 * 60_000;
-                const locked = !!slot.lock;
-                const canToggleLock = !!branchId && (!slot.isPast || locked);
-                const lockBusy = lockBusyTime === slot.time;
                 return (
                   <View key={slot.time} style={[styles.timeCell, { height: ROW_HEIGHT }]}>
                     <Text
@@ -354,16 +371,6 @@ export function BayScheduleBoard({
                     <Text style={[styles.timeCount, { color: theme.textMuted }]}>
                       {occupied}/{slot.totalBays}
                     </Text>
-                    {canToggleLock ? (
-                      <Pressable
-                        onPress={() => void onToggleLock(slot)}
-                        disabled={lockBusy}
-                        accessibilityRole="button"
-                        accessibilityLabel={locked ? t('bay_unlock') : t('bay_lock')}
-                        style={[styles.lockIconBtn, lockBusy && { opacity: 0.45 }]}>
-                        <FontAwesome name={locked ? 'unlock' : 'lock'} size={10} color={locked ? ROYAL : theme.textDim} />
-                      </Pressable>
-                    ) : null}
                   </View>
                 );
               })}
@@ -382,6 +389,7 @@ export function BayScheduleBoard({
                         timeHm: slot.time,
                         totalBays: slot.totalBays,
                         lockedBays: lockedBaysInBlock(locks, slotMs, slot.totalBays),
+                        lockedBayIndexes: lockedBayIndexesInBlock(locks, slotMs, slot.totalBays),
                         branchId,
                         assignment,
                       });
@@ -413,6 +421,11 @@ export function BayScheduleBoard({
                       const slot = slots[slotIndex];
                       const slotMs = slotStartLocalMs(dateYmd, slot.time) ?? 0;
                       return lockedBaysInBlock(locks, slotMs, slot.totalBays);
+                    },
+                    lockedBayIndexesAt: (slotIndex) => {
+                      const slot = slots[slotIndex];
+                      const slotMs = slotStartLocalMs(dateYmd, slot.time) ?? 0;
+                      return lockedBayIndexesInBlock(locks, slotMs, slot.totalBays);
                     },
                   }).map((placements, bayIndex) => (
                     <View
@@ -468,6 +481,7 @@ export function BayScheduleBoard({
                           timeHm: slot.time,
                           totalBays: slot.totalBays,
                           lockedBays: lockedBaysInBlock(locks, slotMs, slot.totalBays),
+                          lockedBayIndexes: lockedBayIndexesInBlock(locks, slotMs, slot.totalBays),
                           branchId,
                           assignment,
                         });
@@ -476,6 +490,9 @@ export function BayScheduleBoard({
                           countOccupiedLiveBays(cells) -
                           cells.filter((cell) => cell.kind === 'locked').length;
                         const canWalkIn = !slot.isPast && remaining > 0 && !!branchId;
+                        const bayLocked = placement.kind === 'locked';
+                        const canToggleLock = !!branchId && (!slot.isPast || bayLocked);
+                        const lockBusy = lockBusyKey === `${slot.time}:${bayIndex}`;
                         return (
                           <View
                             key={`${placement.kind}-${placement.slotIndex}`}
@@ -484,6 +501,9 @@ export function BayScheduleBoard({
                               cell={placement.kind === 'locked' ? { kind: 'locked' } : { kind: 'empty' }}
                               isRTL={isRTL}
                               canWalkIn={canWalkIn}
+                              canToggleLock={canToggleLock}
+                              lockBusy={lockBusy}
+                              lockLabel={bayLocked ? t('bay_unlock') : t('bay_lock')}
                               locale={locale}
                               walkInLabel={t('booking_source_walk_in')}
                               appLabel={t('booking_source_app')}
@@ -499,6 +519,9 @@ export function BayScheduleBoard({
                               onPressBooking={(booking) => setSelectedBookingId(booking.id)}
                               onPressEmpty={() => {
                                 if (canWalkIn) setWalkInTime(slot.time);
+                              }}
+                              onToggleLock={() => {
+                                void onToggleBayLock(slot, bayIndex);
                               }}
                             />
                           </View>
@@ -603,10 +626,43 @@ export function BayScheduleBoard({
   );
 }
 
+function BayLockButton({
+  locked,
+  isRTL,
+  busy,
+  label,
+  onPress,
+}: {
+  locked: boolean;
+  isRTL: boolean;
+  busy?: boolean;
+  label: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={busy}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={6}
+      style={[
+        styles.bayLockBtn,
+        isRTL ? styles.bayLockBtnRtl : styles.bayLockBtnLtr,
+        busy && { opacity: 0.45 },
+      ]}>
+      <FontAwesome name="lock" size={10} color={locked ? ROYAL : 'rgba(0, 37, 92, 0.45)'} />
+    </Pressable>
+  );
+}
+
 function BayCell({
   cell,
   isRTL,
   canWalkIn,
+  canToggleLock,
+  lockBusy,
+  lockLabel,
   locale,
   walkInLabel,
   appLabel,
@@ -621,10 +677,14 @@ function BayCell({
   fill,
   onPressBooking,
   onPressEmpty,
+  onToggleLock,
 }: {
   cell: LiveDayBayCell;
   isRTL: boolean;
   canWalkIn: boolean;
+  canToggleLock?: boolean;
+  lockBusy?: boolean;
+  lockLabel?: string;
   locale: Locale;
   walkInLabel: string;
   appLabel: string;
@@ -639,6 +699,7 @@ function BayCell({
   fill?: boolean;
   onPressBooking: (booking: Booking) => void;
   onPressEmpty: () => void;
+  onToggleLock?: () => void;
 }) {
   const sizeStyle = fill ? styles.bayCellFill : { width: BAY_COL_WIDTH };
   if (cell.kind === 'booking') {
@@ -695,7 +756,16 @@ function BayCell({
 
   if (cell.kind === 'locked') {
     return (
-      <View style={[styles.bayCell, styles.lockedCell, sizeStyle, { backgroundColor: bg }]}>
+      <View style={[styles.bayCell, styles.lockedCell, sizeStyle, { backgroundColor: hover }]}>
+        {canToggleLock && onToggleLock ? (
+          <BayLockButton
+            locked
+            isRTL={isRTL}
+            busy={lockBusy}
+            label={lockLabel ?? lockedLabel}
+            onPress={onToggleLock}
+          />
+        ) : null}
         <FontAwesome name="lock" size={12} color={ROYAL} />
         <Text style={[styles.lockedText, { color: muted }]}>{lockedLabel}</Text>
       </View>
@@ -703,19 +773,31 @@ function BayCell({
   }
 
   return (
-    <Pressable
-      onPress={onPressEmpty}
-      disabled={!canWalkIn}
-      accessibilityRole="button"
-      accessibilityLabel={emptyLabel}
+    <View
       style={[
         styles.bayCell,
         styles.emptyCell,
         sizeStyle,
         { backgroundColor: bg, opacity: canWalkIn ? 1 : 0.55 },
       ]}>
-      <Text style={[styles.plusIcon, { color: dim }]}>+</Text>
-    </Pressable>
+      <Pressable
+        onPress={onPressEmpty}
+        disabled={!canWalkIn}
+        accessibilityRole="button"
+        accessibilityLabel={emptyLabel}
+        style={styles.emptyHit}>
+        <Text style={[styles.plusIcon, { color: dim }]}>+</Text>
+      </Pressable>
+      {canToggleLock && onToggleLock ? (
+        <BayLockButton
+          locked={false}
+          isRTL={isRTL}
+          busy={lockBusy}
+          label={lockLabel ?? emptyLabel}
+          onPress={onToggleLock}
+        />
+      ) : null}
+    </View>
   );
 }
 
@@ -740,7 +822,21 @@ const styles = StyleSheet.create({
   },
   timeText: { fontSize: 13, fontWeight: '800' },
   timeCount: { fontSize: 10, fontWeight: '700' },
-  lockIconBtn: { alignSelf: 'flex-start', paddingVertical: 2 },
+  bayLockBtn: {
+    position: 'absolute',
+    top: 6,
+    zIndex: 2,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 37, 92, 0.16)',
+  },
+  bayLockBtnLtr: { right: 6 },
+  bayLockBtnRtl: { left: 6 },
   bayScroll: { flex: 1 },
   bayHeaderRow: { flexDirection: 'row', alignItems: 'flex-end', paddingBottom: 8, gap: 8 },
   bayHeader: { paddingHorizontal: 4 },
@@ -758,6 +854,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     justifyContent: 'center',
     gap: 3,
+    position: 'relative',
   },
   emptyCell: {
     borderWidth: 1,
@@ -765,12 +862,18 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(0, 37, 92, 0.18)',
     alignItems: 'center',
   },
+  emptyHit: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   plusIcon: { fontSize: 22, fontWeight: '400', lineHeight: 24 },
   lockedCell: {
     borderWidth: 1,
     borderColor: 'rgba(0, 37, 92, 0.16)',
     alignItems: 'center',
     gap: 4,
+    opacity: 0.88,
   },
   lockedText: { fontSize: 10, fontWeight: '700' },
   cardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },

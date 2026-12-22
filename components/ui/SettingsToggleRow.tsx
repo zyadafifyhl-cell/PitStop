@@ -20,6 +20,8 @@ type Props<T extends string> = {
   accent?: string;
 };
 
+const ACTIVE_NAVY = '#0d2040';
+
 export function SettingsToggleRow<T extends string>({
   icon,
   label,
@@ -59,13 +61,13 @@ export function SettingsToggleRow<T extends string>({
               style={[
                 styles.option,
                 active
-                  ? { backgroundColor: theme.accent }
+                  ? { backgroundColor: ACTIVE_NAVY }
                   : { backgroundColor: 'transparent' },
               ]}>
               {option.icon ? (
-                <FontAwesome name={option.icon} size={11} color={active ? theme.onAccent : theme.textMuted} />
+                <FontAwesome name={option.icon} size={11} color={active ? '#FFFFFF' : theme.textMuted} />
               ) : null}
-              <Text style={[styles.optionText, { color: active ? theme.onAccent : theme.textMuted }]}>
+              <Text style={[styles.optionText, { color: active ? '#FFFFFF' : theme.textMuted }]}>
                 {option.label}
               </Text>
             </Pressable>

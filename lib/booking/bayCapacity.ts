@@ -90,7 +90,7 @@ export async function overlayLiveSlotAvailability<
       const occupiedBays = availability.occupied_bays;
       const remaining = availability.remaining_bays;
       const status =
-        slot.lock || !availability.is_available || remaining <= 0
+        !availability.is_available || remaining <= 0
           ? 'booked'
           : remaining === 1
             ? 'almost_full'

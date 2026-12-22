@@ -101,17 +101,34 @@ export function liveDayBookingSpan(
   return { startIndex, span };
 }
 
+function lockedIndexSet(totalBays: number, lockedBays: number, lockedBayIndexes?: Iterable<number>): Set<number> {
+  if (lockedBayIndexes) {
+    return new Set([...lockedBayIndexes].filter((index) => index >= 0 && index < totalBays));
+  }
+  const indexes = new Set<number>();
+  let lockedLeft = Math.max(0, Math.min(lockedBays, totalBays));
+  for (let index = totalBays - 1; index >= 0 && lockedLeft > 0; index -= 1) {
+    indexes.add(index);
+    lockedLeft -= 1;
+  }
+  return indexes;
+}
+
 export function buildLiveDayBayCells(input: {
   bookings: Booking[];
   dateYmd: string;
   timeHm: string;
   totalBays: number;
   lockedBays: number;
+  lockedBayIndexes?: Iterable<number>;
   branchId?: string;
   assignment: Map<string, number>;
 }): LiveDayBayCell[] {
   const totalBays = Math.max(1, input.totalBays);
-  const cells: LiveDayBayCell[] = Array.from({ length: totalBays }, () => ({ kind: 'empty' }));
+  const locked = lockedIndexSet(totalBays, input.lockedBays, input.lockedBayIndexes);
+  const cells: LiveDayBayCell[] = Array.from({ length: totalBays }, (_, index) =>
+    locked.has(index) ? { kind: 'locked' } : { kind: 'empty' },
+  );
   const visible = bookingsVisibleInLiveSlot(input);
   const occupyingIds = new Set(
     bookingsOccupyingSlot({
@@ -123,7 +140,12 @@ export function buildLiveDayBayCells(input: {
   );
 
   const place = (booking: Booking, preferredBay?: number) => {
-    if (preferredBay != null && preferredBay >= 0 && preferredBay < totalBays && cells[preferredBay].kind === 'empty') {
+    if (
+      preferredBay != null &&
+      preferredBay >= 0 &&
+      preferredBay < totalBays &&
+      cells[preferredBay].kind === 'empty'
+    ) {
       cells[preferredBay] = { kind: 'booking', booking };
       return;
     }
@@ -138,13 +160,6 @@ export function buildLiveDayBayCells(input: {
     place(booking, input.assignment.get(booking.id));
   }
 
-  let lockedLeft = Math.max(0, Math.min(input.lockedBays, totalBays));
-  for (let index = totalBays - 1; index >= 0 && lockedLeft > 0; index -= 1) {
-    if (cells[index].kind !== 'empty') continue;
-    cells[index] = { kind: 'locked' };
-    lockedLeft -= 1;
-  }
-
   return cells;
 }
 
@@ -156,6 +171,7 @@ export function buildLiveDayBayColumns(input: {
   branchId?: string;
   assignment: Map<string, number>;
   lockedBaysAt: (slotIndex: number) => number;
+  lockedBayIndexesAt?: (slotIndex: number) => Iterable<number>;
 }): LiveDayBayPlacement[][] {
   const totalBays = Math.max(1, input.totalBays);
   const columns: LiveDayBayPlacement[][] = Array.from({ length: totalBays }, () => []);
@@ -167,27 +183,26 @@ export function buildLiveDayBayColumns(input: {
     .slice()
     .sort(sortBookingsForBayAssign);
 
+  const bayFreeForSpan = (bay: number, startIndex: number, span: number) => {
+    for (let index = startIndex; index < startIndex + span; index += 1) {
+      if (covered[bay].has(index)) return false;
+      const locked = lockedIndexSet(totalBays, input.lockedBaysAt(index), input.lockedBayIndexesAt?.(index));
+      if (locked.has(bay)) return false;
+    }
+    return true;
+  };
+
   for (const booking of visible) {
     const span = liveDayBookingSpan(booking, input.slots, input.dateYmd);
     if (!span) continue;
-    let bay = input.assignment.get(booking.id);
-    if (bay == null || bay < 0 || bay >= totalBays) {
-      bay = covered.findIndex((slots) => {
-        for (let index = span.startIndex; index < span.startIndex + span.span; index += 1) {
-          if (slots.has(index)) return false;
-        }
-        return true;
-      });
+    let bay = input.assignment.get(booking.id) ?? -1;
+    if (bay < 0 || bay >= totalBays || !bayFreeForSpan(bay, span.startIndex, span.span)) {
+      bay = covered.findIndex((_, index) => bayFreeForSpan(index, span.startIndex, span.span));
     }
     if (bay < 0) continue;
     const overlaps = [...Array(span.span).keys()].some((offset) => covered[bay].has(span.startIndex + offset));
     if (overlaps) {
-      const fallback = covered.findIndex((slots) => {
-        for (let index = span.startIndex; index < span.startIndex + span.span; index += 1) {
-          if (slots.has(index)) return false;
-        }
-        return true;
-      });
+      const fallback = covered.findIndex((_, index) => bayFreeForSpan(index, span.startIndex, span.span));
       if (fallback < 0) continue;
       bay = fallback;
     }
@@ -198,15 +213,14 @@ export function buildLiveDayBayColumns(input: {
   }
 
   for (let slotIndex = 0; slotIndex < input.slots.length; slotIndex += 1) {
-    let lockedLeft = Math.max(0, input.lockedBaysAt(slotIndex));
+    const locked = lockedIndexSet(
+      totalBays,
+      input.lockedBaysAt(slotIndex),
+      input.lockedBayIndexesAt?.(slotIndex),
+    );
     for (let bay = totalBays - 1; bay >= 0; bay -= 1) {
       if (covered[bay].has(slotIndex)) continue;
-      if (lockedLeft > 0) {
-        columns[bay].push({ kind: 'locked', slotIndex });
-        lockedLeft -= 1;
-      } else {
-        columns[bay].push({ kind: 'empty', slotIndex });
-      }
+      columns[bay].push(locked.has(bay) ? { kind: 'locked', slotIndex } : { kind: 'empty', slotIndex });
     }
   }
 

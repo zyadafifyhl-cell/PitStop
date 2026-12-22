@@ -862,12 +862,23 @@ export async function updateBookingStatus(
   if (patch?.serviceDurationMinutes != null) {
     updatePatch.service_duration_minutes = patch.serviceDurationMinutes;
   }
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('bookings')
     .update(updatePatch)
     .eq('id', bookingId)
     .select('*')
     .maybeSingle();
+  if (error && String(error.message ?? '').includes('completed_at')) {
+    const { completed_at: _completedAt, completion_type: _completionType, ...withoutCompletedAt } = updatePatch;
+    const retry = await supabase
+      .from('bookings')
+      .update(withoutCompletedAt)
+      .eq('id', bookingId)
+      .select('*')
+      .maybeSingle();
+    data = retry.data;
+    error = retry.error;
+  }
   if (error || !data) return null;
   const updated = mapBookingRow(data as BookingRow);
   emitDataChange('bookings', 'finance');

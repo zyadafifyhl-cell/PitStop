@@ -39,6 +39,7 @@ import { WeeklyHoursEditor } from '@/components/owner/WeeklyHoursEditor';
 import { WalkInBookingModal } from '@/components/owner/wash/WalkInBookingModal';
 import { DetailingJobBoard } from '@/components/owner/pos/DetailingJobBoard';
 import { EndShiftModal } from '@/components/owner/pos/EndShiftModal';
+import { StartShiftModal } from '@/components/owner/pos/StartShiftModal';
 import { PeakHoursChart } from '@/components/owner/pos/PeakHoursChart';
 import { ShopCustomersPanel } from '@/components/owner/pos/ShopCustomersPanel';
 import { BranchEmployeesSection } from '@/components/owner/wash/BranchEmployeesSection';
@@ -399,6 +400,7 @@ export function WashOwnerPanel({ shop }: Props) {
   const [expenseModalVisible, setExpenseModalVisible] = useState(false);
   const [payrollModalVisible, setPayrollModalVisible] = useState(false);
   const [endShiftVisible, setEndShiftVisible] = useState(false);
+  const [startShiftVisible, setStartShiftVisible] = useState(false);
   const [crmRefreshKey, setCrmRefreshKey] = useState(0);
   const [peakHours, setPeakHours] = useState<PeakHourBucket[]>([]);
   const [peakWeekdays, setPeakWeekdays] = useState<PeakWeekdayBucket[]>([]);
@@ -2335,6 +2337,7 @@ export function WashOwnerPanel({ shop }: Props) {
               onLogExpense={() => setExpenseModalVisible(true)}
               onLogPayroll={() => setPayrollModalVisible(true)}
               onEndShift={canUseWalkInPos ? () => setEndShiftVisible(true) : undefined}
+              onStartShift={canUseWalkInPos ? () => setStartShiftVisible(true) : undefined}
               onChanged={() => {
                 void refreshFinancials();
               }}
@@ -2660,6 +2663,15 @@ export function WashOwnerPanel({ shop }: Props) {
           }}
         />
       ) : null}
+
+      <StartShiftModal
+        visible={startShiftVisible}
+        shopId={shop.id}
+        onClose={() => setStartShiftVisible(false)}
+        onStarted={() => {
+          void refreshFinancials();
+        }}
+      />
 
       <EndShiftModal
         visible={endShiftVisible}

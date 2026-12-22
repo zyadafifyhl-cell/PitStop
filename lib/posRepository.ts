@@ -106,14 +106,15 @@ export async function getLatestPosShift(shopId: string): Promise<PosShift | null
 export async function getOpenPosShift(shopId: string): Promise<PosShift | null> {
   const supabase = getSupabase();
   if (!supabase) return null;
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('pos_shifts')
     .select('*')
     .eq('shop_id', shopId)
     .eq('status', 'open')
     .order('opened_at', { ascending: false })
-    .maybeSingle();
-  return data ? mapShift(data as Record<string, unknown>) : null;
+    .limit(1);
+  if (error || !data?.[0]) return null;
+  return mapShift(data[0] as Record<string, unknown>);
 }
 
 export async function ensureOpenPosShift(shopId: string, openingFloat = 0): Promise<string | null> {
@@ -127,9 +128,31 @@ export async function ensureOpenPosShift(shopId: string, openingFloat = 0): Prom
   return typeof data === 'string' ? data : null;
 }
 
-export async function closePosShift(shiftId: string, actualCash: number): Promise<PosShift> {
+export async function startPosShift(shopId: string, openingFloat = 0): Promise<PosShift> {
+  const existing = await getOpenPosShift(shopId);
+  if (existing) return existing;
+  await ensureOpenPosShift(shopId, openingFloat);
+  const opened = await getOpenPosShift(shopId);
+  if (!opened) throw new Error('Could not start shift');
+  emitDataChange('finance');
+  return opened;
+}
+
+export async function closePosShift(
+  shiftId: string,
+  actualCash: number,
+  expectedCash?: number,
+): Promise<PosShift> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase is not configured');
+  if (expectedCash != null && Number.isFinite(expectedCash)) {
+    const { error: expectedError } = await supabase
+      .from('pos_shifts')
+      .update({ system_cash_expected: expectedCash })
+      .eq('id', shiftId)
+      .eq('status', 'open');
+    if (expectedError) throw expectedError;
+  }
   const { data, error } = await supabase.rpc('pos_close_shift', {
     p_shift_id: shiftId,
     p_actual_cash: actualCash,
@@ -756,6 +779,46 @@ function collectedOrderAmount(row: Record<string, unknown>): number {
   return 0;
 }
 
+function drawerWalkInAmount(row: Record<string, unknown>): number {
+  if (num(row.deposit_paid) > 0) return num(row.deposit_paid);
+  return num(row.total_amount) || num(row.price);
+}
+
+function firstPositiveAmount(row: Record<string, unknown>, ...keys: string[]): number {
+  for (const key of keys) {
+    const value = num(row[key]);
+    if (value > 0) return value;
+  }
+  return 0;
+}
+
+function timestampInWindow(value: unknown, fromMs: number, toMs: number): boolean {
+  const at = new Date(String(value ?? '')).getTime();
+  return Number.isFinite(at) && at >= fromMs && at <= toMs;
+}
+
+function isStrictCashPaymentMethod(value: unknown): boolean {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase() === 'cash';
+}
+
+function bookingCompletedAt(row: Record<string, unknown>): unknown {
+  return row.completed_at ?? row.updated_at;
+}
+
+function localDayStart(now = new Date()): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+/** Drawer window: currently open shift, from opened_at through now or closed_at. */
+export function drawerWindowForShift(shift: PosShift, now = new Date()): { fromIso: string; toIso: string } {
+  const opened = new Date(shift.openedAt);
+  const from = Number.isFinite(opened.getTime()) ? opened : localDayStart(now);
+  const end = shift.closedAt ? new Date(shift.closedAt) : now;
+  return { fromIso: from.toISOString(), toIso: end.toISOString() };
+}
+
 function isoOrUndefined(value: unknown): string | undefined {
   if (!value) return undefined;
   const date = new Date(String(value));
@@ -1089,6 +1152,7 @@ async function fetchAppBookingCash(
   fromIso: string,
   toIso: string,
   statuses: string[],
+  windowField: 'scheduled_at' | 'created_at' = 'scheduled_at',
 ): Promise<number> {
   const supabase = getSupabase();
   if (!supabase) return 0;
@@ -1098,8 +1162,8 @@ async function fetchAppBookingCash(
     .eq('shop_id', shopId)
     .eq('booking_type', 'app')
     .in('status', statuses)
-    .gte('scheduled_at', fromIso)
-    .lt('scheduled_at', toIso);
+    .gte(windowField, fromIso)
+    .lt(windowField, toIso);
   const rows = withMethod.error
     ? (((
         await supabase
@@ -1108,8 +1172,8 @@ async function fetchAppBookingCash(
           .eq('shop_id', shopId)
           .eq('booking_type', 'app')
           .in('status', statuses)
-          .gte('scheduled_at', fromIso)
-          .lt('scheduled_at', toIso)
+          .gte(windowField, fromIso)
+          .lt(windowField, toIso)
       ).data ?? []) as Record<string, unknown>[])
     : ((withMethod.data ?? []) as Record<string, unknown>[]);
   const linked = await linkedPosBookingIds(shopId);
@@ -1396,46 +1460,149 @@ export async function fetchFinanceTenderSplit(
   return { cash: cash + appCash };
 }
 
-/** Display-only drawer expected: opening float plus cash orders in the shift window. Does not change close math. */
-export async function fetchShiftCashExpected(shopId: string, shift: PosShift): Promise<number> {
+async function fetchCashWalkInTotal(
+  shopId: string,
+  fromIso: string,
+  toIso: string,
+  shiftId?: string,
+): Promise<number> {
   const supabase = getSupabase();
-  if (!supabase) return shift.systemCashExpected;
-  const endIso = shift.closedAt ?? new Date().toISOString();
-  const { data, error } = await supabase
+  if (!supabase) return 0;
+  const selectWithShift =
+    'id, shift_id, payment_method, payment_status, deposit_paid, total_amount, price, status, created_at';
+  const selectFallback = 'id, payment_method, payment_status, deposit_paid, total_amount, price, status, created_at';
+  const windowQuery = supabase
     .from('pos_orders')
-    .select('payment_method, payment_status, deposit_paid, total_amount, price')
+    .select(selectWithShift)
     .eq('shop_id', shopId)
-    .gte('created_at', shift.openedAt)
-    .lt('created_at', endIso);
-  if (error) return shift.systemCashExpected;
-  const cash = ((data ?? []) as Record<string, unknown>[]).reduce((sum, row) => {
-    if (String(row.payment_method ?? 'cash') !== 'cash') return sum;
-    return sum + collectedOrderAmount(row);
+    .neq('status', 'cancelled')
+    .gte('created_at', fromIso)
+    .lte('created_at', toIso);
+  const windowRes = await windowQuery;
+  let rows = ((windowRes.data ?? []) as Record<string, unknown>[]) ?? [];
+  if (windowRes.error) {
+    const fallback = await supabase
+      .from('pos_orders')
+      .select(selectFallback)
+      .eq('shop_id', shopId)
+      .neq('status', 'cancelled')
+      .gte('created_at', fromIso)
+      .lte('created_at', toIso);
+    rows = ((fallback.data ?? []) as Record<string, unknown>[]) ?? [];
+  }
+  const fromMs = new Date(fromIso).getTime();
+  const toMs = new Date(toIso).getTime();
+  return rows.reduce((sum, row) => {
+    if (!timestampInWindow(row.created_at, fromMs, toMs)) return sum;
+    if (shiftId && row.shift_id && String(row.shift_id) !== shiftId) return sum;
+    if (!isStrictCashPaymentMethod(row.payment_method)) return sum;
+    return sum + drawerWalkInAmount(row);
   }, 0);
-  const appCash = await fetchAppBookingCash(shopId, shift.openedAt, endIso, ['done', 'in_progress']);
+}
+
+async function fetchDrawerAppBookingCash(shopId: string, fromIso: string, toIso: string): Promise<number> {
+  const supabase = getSupabase();
+  if (!supabase) return 0;
+  const withCompletedAt = await supabase
+    .from('bookings')
+    .select(
+      'id, payment_method, status, booking_type, completed_at, updated_at, final_amount_paid_egp, service_price_egp, total_price',
+    )
+    .eq('shop_id', shopId)
+    .eq('booking_type', 'app')
+    .eq('status', 'done');
+  let rows = ((withCompletedAt.data ?? []) as Record<string, unknown>[]) ?? [];
+  if (withCompletedAt.error) {
+    const withoutCompletedAt = await supabase
+      .from('bookings')
+      .select(
+        'id, payment_method, status, booking_type, updated_at, final_amount_paid_egp, service_price_egp, total_price',
+      )
+      .eq('shop_id', shopId)
+      .eq('booking_type', 'app')
+      .eq('status', 'done');
+    if (withoutCompletedAt.error) return 0;
+    rows = ((withoutCompletedAt.data ?? []) as Record<string, unknown>[]) ?? [];
+  }
+  const linked = await linkedPosBookingIds(shopId);
+  const fromMs = new Date(fromIso).getTime();
+  const toMs = new Date(toIso).getTime();
+  return rows.reduce((sum, row) => {
+    if (linked.has(String(row.id))) return sum;
+    if (String(row.status ?? '') !== 'done') return sum;
+    if (!isStrictCashPaymentMethod(row.payment_method)) return sum;
+    if (!timestampInWindow(bookingCompletedAt(row), fromMs, toMs)) return sum;
+    return sum + firstPositiveAmount(row, 'final_amount_paid_egp', 'service_price_egp', 'total_price');
+  }, 0);
+}
+
+async function fetchDrawerCashOut(shopId: string, fromIso: string, toIso: string): Promise<number> {
+  const supabase = getSupabase();
+  if (!supabase) return 0;
   const [expensesRes, payrollRes] = await Promise.all([
-    supabase
-      .from('shop_expenses')
-      .select('amount, created_at, recorded_at')
-      .eq('shop_id', shopId),
+    supabase.from('shop_expenses').select('amount, created_at, recorded_at').eq('shop_id', shopId),
     supabase
       .from('employee_payroll_records')
       .select('type, amount, date')
       .eq('shop_id', shopId)
-      .gte('date', shift.openedAt.slice(0, 10)),
+      .gte('date', localYmd(new Date(fromIso)))
+      .lte('date', localYmd(new Date(toIso))),
   ]);
-  const opened = new Date(shift.openedAt).getTime();
-  const closed = new Date(endIso).getTime();
+  const opened = new Date(fromIso).getTime();
+  const closed = new Date(toIso).getTime();
   const expenseOut = ((expensesRes.data ?? []) as Record<string, unknown>[]).reduce((sum, row) => {
     const at = new Date(String(row.recorded_at ?? row.created_at ?? '')).getTime();
-    if (!Number.isFinite(at) || at < opened || at >= closed) return sum;
+    if (!Number.isFinite(at) || at < opened || at > closed) return sum;
     return sum + num(row.amount);
   }, 0);
   const wageOut = ((payrollRes.data ?? []) as Record<string, unknown>[]).reduce((sum, row) => {
     if (row.type === 'advance_deduction') return sum;
     return sum + num(row.amount);
   }, 0);
-  return Math.max(0, shift.openingCashFloat + cash + appCash - expenseOut - wageOut);
+  return expenseOut + wageOut;
+}
+
+async function fetchDrawerExpectedForWindow(
+  shopId: string,
+  openingFloat: number,
+  fromIso: string,
+  toIso: string,
+  shiftId?: string,
+): Promise<number> {
+  const [cash, appCash, cashOut] = await Promise.all([
+    fetchCashWalkInTotal(shopId, fromIso, toIso, shiftId),
+    fetchDrawerAppBookingCash(shopId, fromIso, toIso),
+    fetchDrawerCashOut(shopId, fromIso, toIso),
+  ]);
+  return openingFloat + cash + appCash - cashOut;
+}
+
+/** Display-only drawer expected: opening float plus cash orders in the shift window. Does not change close math. */
+export async function fetchShiftCashExpected(shopId: string, shift: PosShift): Promise<number> {
+  const supabase = getSupabase();
+  if (!supabase) return shift.systemCashExpected;
+  const window = drawerWindowForShift(shift);
+  try {
+    return await fetchDrawerExpectedForWindow(
+      shopId,
+      shift.openingCashFloat,
+      window.fromIso,
+      window.toIso,
+      shift.id,
+    );
+  } catch {
+    return shift.systemCashExpected;
+  }
+}
+
+/** Cash drawer for the Money page: open shift when present, otherwise no-open-shift. */
+export async function fetchMoneyDrawerExpected(shopId: string): Promise<{
+  shift: PosShift | null;
+  expectedCash: number | null;
+}> {
+  const openShift = await getOpenPosShift(shopId);
+  if (!openShift) return { shift: null, expectedCash: null };
+  return { shift: openShift, expectedCash: await fetchShiftCashExpected(shopId, openShift) };
 }
 
 export async function fetchFinanceReceivables(shopId: string): Promise<FinanceReceivableRow[]> {
